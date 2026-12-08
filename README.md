@@ -31,8 +31,9 @@ npm run dev
 ```
 
 Open <http://localhost:5173>. With `-demo=true` (default) the daemon seeds
-`Northlight Studio`, grants 240 credits and submits four jobs across interactive, standard,
-batch and opportunistic tiers.
+`Northlight Studio` (240 credits, four jobs across interactive, standard, batch and
+opportunistic tiers) and a second project, `Signal Lab` (120 credits, one transcription job),
+so the project switcher and project-scoped queue are visible immediately.
 
 Production-style single binary:
 
