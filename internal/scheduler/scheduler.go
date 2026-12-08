@@ -94,12 +94,17 @@ type Plan struct {
 	EstimatedMinutes float64
 }
 
-// Reason is a pending explanation with a concrete next action.
+// Reason is a pending explanation identified by stable i18n keys.
 type Reason struct {
-	Code    string `json:"code"`
-	Message string `json:"message"`
-	Action  string `json:"action"`
+	Code   string            `json:"code"`
+	Params map[string]string `json:"params,omitempty"`
 }
+
+// MessageKey is the localized explanation key.
+func (r Reason) MessageKey() string { return "reason." + r.Code + ".message" }
+
+// ActionKey is the localized next-action key.
+func (r Reason) ActionKey() string { return "reason." + r.Code + ".action" }
 
 // Plan ranks jobs and explains each position.
 func (e *Engine) Plan(req PlanRequest) []Plan {
@@ -196,13 +201,9 @@ func (e *Engine) explain(plan Plan) Reason {
 		}
 	}
 	if plan.Position > 1 {
-		return Reason{
-			Code:    "high_priority_ahead",
-			Message: "前方有更高优先级的任务，正在按优先级等待",
-			Action:  "继续等待，或扩大 GPU 候选范围以缩短排队",
-		}
+		return Reason{Code: "high_priority_ahead"}
 	}
-	return Reason{Code: "ready", Message: "资源满足，下一次调度将立即申请 GPU", Action: "无需操作"}
+	return Reason{Code: "ready"}
 }
 
 // candidates returns the full ordered candidate list and the subset currently
@@ -317,61 +318,11 @@ func minWait(catalog *domain.Catalog, models []domain.GPUModel, low bool) int {
 	return result
 }
 
-// Explain maps a stable reason code to user-facing copy and a next action.
+// Explain normalizes a reason code. Copy lives in the i18n bundle so the
+// console can render it in the active language.
 func Explain(code string) Reason {
-	reasons := map[string]Reason{
-		domain.ReasonBudgetInsufficient: {
-			Code: domain.ReasonBudgetInsufficient, Message: "可用积分不足，任务尚未进入抢卡",
-			Action: "充值或降低预算上限后重试",
-		},
-		domain.ReasonInventoryEmpty: {
-			Code: domain.ReasonInventoryEmpty, Message: "候选 GPU 当前没有空闲库存",
-			Action: "继续等待，或扩大候选范围 / 启用 T4 保底",
-		},
-		domain.ReasonAccountConflict: {
-			Code: domain.ReasonAccountConflict, Message: "同账号已占用该型号 GPU（412），正在换账号或型号",
-			Action: "通常会在下次重试自动恢复",
-		},
-		domain.ReasonIneligible: {
-			Code: domain.ReasonIneligible, Message: "当前账号没有该 GPU 的资格，或显存不满足需求",
-			Action: "改用有资格的型号，或联系管理员检查账号权益",
-		},
-		domain.ReasonQuotaExhausted: {
-			Code: domain.ReasonQuotaExhausted, Message: "账号配额已用完",
-			Action: "明天再试，或改用团队托管额度",
-		},
-		domain.ReasonProviderTimeout: {
-			Code: domain.ReasonProviderTimeout, Message: "控制连接超时，远端任务可能仍在运行",
-			Action: "平台会先查询任务状态，不会立即重开",
-		},
-		domain.ReasonBalanceExhausted: {
-			Code: domain.ReasonBalanceExhausted, Message: "账号外部额度不足，已退回预留积分",
-			Action: "连接其他账号或等待额度重置",
-		},
-		domain.ReasonLeaseExpired: {
-			Code: domain.ReasonLeaseExpired, Message: "45 秒内未确认启动，已释放该 GPU",
-			Action: "重新进入队列，等待下一次申请",
-		},
-		domain.ReasonReclaimed: {
-			Code: domain.ReasonReclaimed, Message: "机器被平台回收，可从最近 Checkpoint 继续",
-			Action: "点击重试，平台会从断点恢复",
-		},
-		domain.ReasonMaxWaitExceeded: {
-			Code: domain.ReasonMaxWaitExceeded, Message: "已达到最长等待时间",
-			Action: "延长时间、扩大候选范围，或改为低峰时段",
-		},
-		domain.ReasonValidationFailed: {
-			Code: domain.ReasonValidationFailed, Message: "任务参数未通过预检",
-			Action: "按提示修改命令、输入或显存需求",
-		},
-		"high_priority_ahead": {
-			Code: "high_priority_ahead", Message: "前方有更高优先级的任务",
-			Action: "继续等待，或提高服务档位",
-		},
-		"ready": {Code: "ready", Message: "资源满足，即将申请 GPU", Action: "无需操作"},
+	if code == "" {
+		code = "ready"
 	}
-	if reason, ok := reasons[code]; ok {
-		return reason
-	}
-	return Reason{Code: code, Message: "正在等待可调度的资源", Action: "继续等待"}
+	return Reason{Code: code}
 }

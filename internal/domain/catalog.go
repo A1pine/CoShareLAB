@@ -4,6 +4,8 @@ import (
 	"fmt"
 	"sort"
 	"strings"
+
+	"github.com/cosharelab/cosharelab/internal/i18n"
 )
 
 // GPUSpec is the product-facing description of an accelerator class. The rate
@@ -159,6 +161,12 @@ func (c *Catalog) QOSProfile(q QOS) QOSProfile {
 	return c.qos[QOSStandard]
 }
 
+// ValidQOS reports whether the tier exists.
+func (c *Catalog) ValidQOS(q QOS) bool {
+	_, ok := c.qos[q]
+	return ok
+}
+
 // Template returns a template by ID.
 func (c *Catalog) Template(id string) (Template, bool) {
 	t, ok := c.templates[id]
@@ -199,16 +207,18 @@ func (c *Catalog) Estimate(template Template, model GPUModel, qos QOS, maxRuntim
 	}
 	if maxRuntimeMinutes > 0 && estimate.RuntimeMinutes > float64(maxRuntimeMinutes) {
 		estimate.RuntimeMinutes = float64(maxRuntimeMinutes)
-		estimate.Assumptions = append(estimate.Assumptions,
-			fmt.Sprintf("运行时间按最长 %d 分钟截断，实际可能未完成", maxRuntimeMinutes))
+		estimate.Assumptions = append(estimate.Assumptions, i18n.NewText(
+			fmt.Sprintf("运行时间按最长 %d 分钟截断，实际可能未完成", maxRuntimeMinutes),
+			fmt.Sprintf("Runtime capped at %d minutes; the job may not finish", maxRuntimeMinutes)))
 	}
 	if !estimate.FitsVRAM {
 		need := template.MinVRAMGB
 		if minVRAM > need {
 			need = minVRAM
 		}
-		estimate.Assumptions = append(estimate.Assumptions,
-			fmt.Sprintf("%s 显存 %d GB 不满足最低 %d GB", spec.Label, spec.VramGB, need))
+		estimate.Assumptions = append(estimate.Assumptions, i18n.NewText(
+			fmt.Sprintf("%s 显存 %d GB 不满足最低 %d GB", spec.Label, spec.VramGB, need),
+			fmt.Sprintf("%s has %d GB VRAM, below the required %d GB", spec.Label, spec.VramGB, need)))
 	}
 
 	rate := spec.RatePerMinute * profile.Multiplier
@@ -219,8 +229,9 @@ func (c *Catalog) Estimate(template Template, model GPUModel, qos QOS, maxRuntim
 	estimate.LowCredits = round3(estimate.TotalCredits * 0.85)
 	estimate.HighCredits = round3(estimate.TotalCredits * 1.15)
 	if template.DeployMinutes > 5 {
-		estimate.Assumptions = append(estimate.Assumptions,
-			"首次部署需要下载模型；保持工作区可复用后续部署")
+		estimate.Assumptions = append(estimate.Assumptions, i18n.NewText(
+			"首次部署需要下载模型；保持工作区可复用后续部署",
+			"The first deployment downloads models; keeping the workspace lets later jobs reuse them"))
 	}
 	return estimate, nil
 }

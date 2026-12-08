@@ -5,6 +5,8 @@ import (
 	"encoding/hex"
 	"fmt"
 	"time"
+
+	"github.com/cosharelab/cosharelab/internal/i18n"
 )
 
 // NewID returns a short, sortable-enough identifier with a domain prefix, e.g.
@@ -111,8 +113,12 @@ type Job struct {
 	Progress float64
 	// SmokeProgress is the simulated fraction of the smoke test, 0..1.
 	SmokeProgress float64
-	// LatestMessage is the headline shown on cards and in the job header.
-	LatestMessage string
+	// LastCheckpointProgress is the progress at the last simulated checkpoint.
+	LastCheckpointProgress float64
+	// RequestedHold is the budget reservation requested at submission.
+	RequestedHold float64
+	// LatestMessageKey is the i18n key of the headline shown on cards.
+	LatestMessageKey string
 	// CheckpointAt is the last simulated checkpoint time.
 	CheckpointAt *time.Time
 	// CompletedAt is set when the job reaches a terminal state.
@@ -124,24 +130,24 @@ type Job struct {
 // CostEstimate is the frozen quote produced at submission time. The hold is
 // derived from MaxCredits; the console shows the range and its assumptions.
 type CostEstimate struct {
-	GPU             GPUModel `json:"gpu"`
-	RuntimeMinutes  float64  `json:"runtimeMinutes"`
-	DeployMinutes   float64  `json:"deployMinutes"`
-	RatePerMinute   float64  `json:"ratePerMinute"`
-	QOSMultiplier   float64  `json:"qosMultiplier"`
-	ComputeCredits  float64  `json:"computeCredits"`
-	OverheadCredits float64  `json:"overheadCredits"`
-	TransferCredits float64  `json:"transferCredits"`
-	TotalCredits    float64  `json:"totalCredits"`
-	LowCredits      float64  `json:"lowCredits"`
-	HighCredits     float64  `json:"highCredits"`
-	WaitLowMinutes  int      `json:"waitLowMinutes"`
-	WaitHighMinutes int      `json:"waitHighMinutes"`
-	SuccessRate     float64  `json:"successRate"`
-	FitsVRAM        bool     `json:"fitsVram"`
-	Recommended     bool     `json:"recommended"`
-	Fallback        bool     `json:"fallback"`
-	Assumptions     []string `json:"assumptions,omitempty"`
+	GPU             GPUModel    `json:"gpu"`
+	RuntimeMinutes  float64     `json:"runtimeMinutes"`
+	DeployMinutes   float64     `json:"deployMinutes"`
+	RatePerMinute   float64     `json:"ratePerMinute"`
+	QOSMultiplier   float64     `json:"qosMultiplier"`
+	ComputeCredits  float64     `json:"computeCredits"`
+	OverheadCredits float64     `json:"overheadCredits"`
+	TransferCredits float64     `json:"transferCredits"`
+	TotalCredits    float64     `json:"totalCredits"`
+	LowCredits      float64     `json:"lowCredits"`
+	HighCredits     float64     `json:"highCredits"`
+	WaitLowMinutes  int         `json:"waitLowMinutes"`
+	WaitHighMinutes int         `json:"waitHighMinutes"`
+	SuccessRate     float64     `json:"successRate"`
+	FitsVRAM        bool        `json:"fitsVram"`
+	Recommended     bool        `json:"recommended"`
+	Fallback        bool        `json:"fallback"`
+	Assumptions     []i18n.Text `json:"assumptions,omitempty"`
 }
 
 // Clone returns a deep copy suitable for handing to readers outside the store.
@@ -214,7 +220,7 @@ type TransitionInput struct {
 	SessionID    string
 	AttemptID    string
 	CreditEffect string
-	UserMessage  string
+	MessageKey   string
 }
 
 // ApplyTransition validates and records a state change. It is the only way to
@@ -226,9 +232,9 @@ func (j *Job) ApplyTransition(in TransitionInput) error {
 	if in.At.IsZero() {
 		return fmt.Errorf("domain: transition timestamp is required")
 	}
-	message := in.UserMessage
-	if message == "" {
-		message = in.To.UserMessage()
+	messageKey := "state." + string(in.To)
+	if in.ReasonCode != "" {
+		messageKey = "reason." + in.ReasonCode + ".message"
 	}
 	j.Transitions = append(j.Transitions, Transition{
 		From:         j.State,
@@ -239,13 +245,14 @@ func (j *Job) ApplyTransition(in TransitionInput) error {
 		SessionID:    in.SessionID,
 		AttemptID:    in.AttemptID,
 		CreditEffect: in.CreditEffect,
-		UserMessage:  message,
+		MessageKey:   messageKey,
 	})
 	j.State = in.To
 	j.StateChangedAt = in.At
-	j.LatestMessage = message
+	j.LatestMessageKey = messageKey
 	if in.To == StateQueued {
 		j.QueueEnteredAt = in.At
+		j.CompletedAt = nil
 	}
 	if in.To.Terminal() {
 		completed := in.At
@@ -288,6 +295,7 @@ const (
 	AttemptSucceeded AttemptState = "SUCCEEDED"
 	AttemptFailed    AttemptState = "FAILED"
 	AttemptLost      AttemptState = "LOST"
+	AttemptPreempted AttemptState = "PREEMPTED"
 	AttemptCancelled AttemptState = "CANCELLED"
 )
 
@@ -307,6 +315,10 @@ type Attempt struct {
 	ExitReason   string       `json:"exitReason,omitempty"`
 	// ProviderCostUnits mirrors the external account consumption for display.
 	ProviderCostUnits float64 `json:"providerCostUnits"`
+	// PlannedMinutes is the expected runtime on this GPU, used for progress.
+	PlannedMinutes float64 `json:"plannedMinutes"`
+	// DeployCharged marks the one-time deployment/transfer charge.
+	DeployCharged bool `json:"deployCharged"`
 }
 
 // SessionState is the remote Colab runtime lifecycle.

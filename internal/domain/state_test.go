@@ -48,8 +48,8 @@ func TestApplyTransitionRecordsAuditTrail(t *testing.T) {
 	if first.From != domain.StateDraft || first.To != domain.StateValidating {
 		t.Fatalf("first transition = %s -> %s", first.From, first.To)
 	}
-	if first.UserMessage == "" {
-		t.Fatal("transition must carry user-facing copy")
+	if first.MessageKey != "reason.submitted.message" {
+		t.Fatalf("message key = %q", first.MessageKey)
 	}
 	if job.CompletedAt == nil {
 		t.Fatal("completed at must be set for a terminal state")

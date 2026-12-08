@@ -54,6 +54,7 @@ type Entry struct {
 	Available float64   `json:"available"`
 	Reserved  float64   `json:"reserved"`
 	Spent     float64   `json:"spent"`
+	NoteKey   string    `json:"noteKey,omitempty"`
 	Note      string    `json:"note,omitempty"`
 	At        time.Time `json:"at"`
 }
@@ -283,6 +284,7 @@ func (s *Service) appendLocked(wallet *Wallet, jobID string, kind Kind, amount f
 		Available: wallet.Available,
 		Reserved:  wallet.Reserved,
 		Spent:     wallet.Spent,
+		NoteKey:   note,
 		Note:      note,
 		At:        at,
 	}

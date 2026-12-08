@@ -60,13 +60,13 @@ func (p *Project) Clone() *Project {
 
 // Event is one control-plane fact, used by the SSE stream and the audit log.
 type Event struct {
-	ID        string         `json:"id"`
-	Type      string         `json:"type"`
-	At        time.Time      `json:"at"`
-	JobID     string         `json:"jobId,omitempty"`
-	ProjectID string         `json:"projectId,omitempty"`
-	Message   string         `json:"message,omitempty"`
-	Data      map[string]any `json:"data,omitempty"`
+	ID         string         `json:"id"`
+	Type       string         `json:"type"`
+	At         time.Time      `json:"at"`
+	JobID      string         `json:"jobId,omitempty"`
+	ProjectID  string         `json:"projectId,omitempty"`
+	MessageKey string         `json:"messageKey,omitempty"`
+	Data       map[string]any `json:"data,omitempty"`
 }
 
 // UsagePoint is one settled consumption record, used by fair-share.

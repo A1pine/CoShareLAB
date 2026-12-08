@@ -66,8 +66,8 @@ func TestPlanOrdersByPriorityAndExplains(t *testing.T) {
 	if plans[1].Reason.Code != "high_priority_ahead" {
 		t.Fatalf("second reason = %s", plans[1].Reason.Code)
 	}
-	if plans[1].Reason.Action == "" {
-		t.Fatal("pending reason needs a next action")
+	if plans[1].Reason.ActionKey() == "" {
+		t.Fatal("pending reason needs a next action key")
 	}
 	if plans[0].Rank.QOS <= plans[1].Rank.QOS {
 		t.Fatalf("QOS score: %v vs %v", plans[0].Rank.QOS, plans[1].Rank.QOS)

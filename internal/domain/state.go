@@ -38,8 +38,8 @@ var transitions = map[State][]State{
 	StateDraft:         {StateValidating},
 	StateValidating:    {StateWaitingBudget, StateQueued, StateFailed},
 	StateWaitingBudget: {StateQueued, StateCancelled, StateExpired},
-	StateQueued:        {StateClaiming, StateCancelled, StateWaitingBudget},
-	StateClaiming:      {StateOffered, StateQueued, StateRetrying, StateFailed, StateCancelled, StateWaitingBudget},
+	StateQueued:        {StateClaiming, StateCancelled, StateWaitingBudget, StateExpired},
+	StateClaiming:      {StateOffered, StateQueued, StateRetrying, StateFailed, StateCancelled, StateWaitingBudget, StateExpired},
 	StateOffered:       {StateStarting, StateQueued, StateRetrying, StateCancelled},
 	StateStarting:      {StateSmokeTest, StateRetrying, StateFailed, StateCancelled},
 	StateSmokeTest:     {StateRunning, StateRetrying, StateFailed, StateCancelled},
@@ -85,36 +85,8 @@ func (s State) OccupiesResources() bool {
 	return false
 }
 
-// stateMessages is the only place user-facing status copy lives. The console
-// renders it verbatim so that a 503 never reads as "request failed".
-var stateMessages = map[State]string{
-	StateDraft:         "任务已保存，尚未提交",
-	StateValidating:    "正在检查输入、命令和显存需求",
-	StateWaitingBudget: "积分不足，等待预算释放",
-	StateQueued:        "正在等待满足条件的 GPU",
-	StateClaiming:      "正在按候选顺序申请 GPU",
-	StateOffered:       "已为你锁定 GPU，45 秒内确认",
-	StateStarting:      "GPU 已分配，正在准备运行环境",
-	StateSmokeTest:     "正在运行短样本，验证显存和依赖",
-	StateRunning:       "试跑成功，正在执行完整任务",
-	StateCheckpointing: "正在写入并上传 Checkpoint",
-	StateFinalizing:    "正在上传结果和 Checkpoint",
-	StateSucceeded:     "结果已保存，可以下载",
-	StateRetrying:      "本次启动失败，正在准备重试",
-	StateRequeued:      "机器已回收，任务已重新排队",
-	StatePreempted:     "已让出 GPU，等待从 Checkpoint 继续",
-	StateExpired:       "已超过最长等待时间",
-	StateFailed:        "任务失败，需要修改参数或输入",
-	StateCancelled:     "已停止运行并释放剩余积分",
-}
-
-// UserMessage returns the localized status copy shown in the console.
-func (s State) UserMessage() string {
-	if message, ok := stateMessages[s]; ok {
-		return message
-	}
-	return string(s)
-}
+// MessageKey returns the stable i18n key for the state label.
+func (s State) MessageKey() string { return "state." + string(s) }
 
 // Transition is an immutable audit record appended on every state change.
 type Transition struct {
@@ -126,7 +98,7 @@ type Transition struct {
 	SessionID    string    `json:"sessionId,omitempty"`
 	AttemptID    string    `json:"attemptId,omitempty"`
 	CreditEffect string    `json:"creditEffect,omitempty"`
-	UserMessage  string    `json:"userMessage"`
+	MessageKey   string    `json:"messageKey"`
 }
 
 // Reason codes are stable identifiers used by the API, tests and reason
