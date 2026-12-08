@@ -47,6 +47,11 @@ type Repository interface {
 	AddUsage(point domain.UsagePoint)
 	Usage(userID string) []domain.UsagePoint
 
+	SaveSession(session *domain.Session) error
+	Session(id string) (*domain.Session, bool)
+	Sessions() []*domain.Session
+	DeleteSession(id string) error
+
 	Stats() Stats
 }
 
@@ -68,6 +73,7 @@ type Memory struct {
 	mu       sync.RWMutex
 	projects map[string]*domain.Project
 	jobs     map[string]*domain.Job
+	sessions map[string]*domain.Session
 	events   []domain.Event
 	usage    map[string][]domain.UsagePoint
 }
@@ -77,6 +83,7 @@ func NewMemory() *Memory {
 	return &Memory{
 		projects: make(map[string]*domain.Project),
 		jobs:     make(map[string]*domain.Job),
+		sessions: make(map[string]*domain.Session),
 		usage:    make(map[string][]domain.UsagePoint),
 	}
 }
@@ -234,6 +241,53 @@ func (m *Memory) Usage(userID string) []domain.UsagePoint {
 	m.mu.RLock()
 	defer m.mu.RUnlock()
 	return append([]domain.UsagePoint(nil), m.usage[userID]...)
+}
+
+// SaveSession implements Repository.
+func (m *Memory) SaveSession(session *domain.Session) error {
+	if session == nil || session.ID == "" {
+		return fmt.Errorf("store: session id is required")
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.sessions[session.ID] = session.Clone()
+	return nil
+}
+
+// Session implements Repository.
+func (m *Memory) Session(id string) (*domain.Session, bool) {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	session, ok := m.sessions[id]
+	if !ok {
+		return nil, false
+	}
+	return session.Clone(), true
+}
+
+// Sessions returns every session, oldest first.
+func (m *Memory) Sessions() []*domain.Session {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	out := make([]*domain.Session, 0, len(m.sessions))
+	for _, session := range m.sessions {
+		out = append(out, session.Clone())
+	}
+	sort.Slice(out, func(i, j int) bool {
+		if out[i].CreatedAt.Equal(out[j].CreatedAt) {
+			return out[i].ID < out[j].ID
+		}
+		return out[i].CreatedAt.Before(out[j].CreatedAt)
+	})
+	return out
+}
+
+// DeleteSession implements Repository.
+func (m *Memory) DeleteSession(id string) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	delete(m.sessions, id)
+	return nil
 }
 
 // Stats implements Repository.
