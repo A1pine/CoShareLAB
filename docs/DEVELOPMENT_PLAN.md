@@ -1,0 +1,220 @@
+# CoShareLAB — Development Plan
+
+**Status:** active
+**Stack:** Go 1.x (control plane, stdlib only) + React 19 / TypeScript / Vite (console)
+**Scope of this iteration:** a runnable, tested vertical slice of the platform: the complete
+job lifecycle from submission to settlement, driven by a simulated Colab provider.
+
+The product definition, constraints and UX intent come from the platform design document.
+This plan translates it into implementation units that can be committed atomically.
+
+---
+
+## 1. What "done" means for this iteration
+
+A user can, through the web console or the HTTP API:
+
+1. submit a job with a template, resource policy, deadline, budget and QOS;
+2. watch it get validated, priced and queued with an explainable priority and pending reason;
+3. watch the scheduler claim a GPU through a provider adapter (503 / 412 / ineligible handled
+   as distinct outcomes), hold a 45 second confirmation lease and start the job;
+4. watch a smoke test gate the full run, then see the run accrue cost against a hard budget;
+5. cancel, retry, expand the GPU set, enable fallback/migration, checkpoint or preempt;
+6. read the append-only credit ledger and reconcile available / reserved / spent credits;
+7. reopen the console and recover the exact state (the control plane is stateless w.r.t. the
+   browser; the remote session is represented by a fenced lease).
+
+Everything else in the design document (real Colab OAuth, object storage, NATS, PostgreSQL,
+multi-tenant RBAC enforcement) is represented by a **port** — an interface with a simulated
+implementation — so it can be replaced without touching domain logic.
+
+### Explicit non-goals
+
+- Real Google OAuth / Colab Runtime API calls.
+- Persistent database. The store is in-memory behind a repository interface; restart loses state.
+- Production authn/authz. A request header selects the actor; RBAC rules are data, not enforcement.
+- Billing in real currency. Credits are internal, deterministic and unit-tested.
+
+---
+
+## 2. Architecture
+
+```
+cmd/cosharelabd            process wiring: config, store, provider, engine loop, HTTP
+internal/api               HTTP transport, JSON views, middleware (pure adaptation)
+internal/app               use cases: submit, actions, tick orchestration, view assembly
+internal/scheduler         queue ordering, claim controller, lease manager, backfill
+internal/priority          explainable multifactor priority engine
+internal/ledger            append-only wallet (hold / capture / release / refund / grant)
+internal/provider          adapter port + typed failures + simulated Colab adapter
+internal/store             in-memory repositories (single lock, copy-on-read)
+internal/domain            entities, state machine, GPU catalog, cost estimator
+web/                       React console (design system, pages, API client)
+```
+
+Dependency direction is one-way:
+
+```
+cmd → api → app → {scheduler, ledger, store, provider} → domain
+```
+
+`domain` imports nothing from the project. `ledger`, `priority` and `provider` depend only on
+`domain`. `app` is the only orchestrator. This keeps the state machine, money and scheduling
+rules independently testable.
+
+### Patterns used (and why)
+
+| Pattern | Where | Rationale |
+|---|---|---|
+| Factory | `store.NewMemory`, `provider.New`, `api.New`, `app.New` | composition without globals; tests inject fakes |
+| Producer/consumer | `scheduler.Engine` tick loop -> claim channel -> worker goroutines | one slow provider call must not block the scheduler |
+| Repository / port-adapter | `store.Store`, `provider.Adapter` | swap memory for Postgres / Colab without domain changes |
+| State machine | `domain.Job.Transition` | illegal transitions are impossible, audit trail is automatic |
+| Append-only ledger | `ledger.Service` | every credit movement is reconstructible and reconcilable |
+| Value objects | `domain.CostEstimate`, `priority.Breakdown` | explainability is part of the API contract |
+
+Occam's razor: no DI framework, no ORM, no message broker, no state library on the frontend.
+The stdlib `net/http` router, one mutex-protected store and one reducer-style React context are
+enough for the slice and keep the seams obvious.
+
+---
+
+## 3. Domain model
+
+### Job state machine
+
+```
+DRAFT → VALIDATING → WAITING_BUDGET → QUEUED → CLAIMING → OFFERED → STARTING
+      → SMOKE_TEST → RUNNING → CHECKPOINTING → FINALIZING → SUCCEEDED
+```
+
+Side branches: `QUEUED→CANCELLED`, `CLAIMING→{QUEUED,RETRYING,FAILED,WAITING_BUDGET}`,
+`OFFERED→QUEUED` (lease expiry), `STARTING→RETRYING`, `SMOKE_TEST→FAILED`,
+`RUNNING→{REQUEUED,PREEMPTED,EXPIRED,CANCELLED,FAILED}`, `RETRYING→QUEUED`,
+`FAILED|CANCELLED|EXPIRED|SUCCEEDED→QUEUED` only through an explicit retry action.
+
+Every transition appends a record with `from`, `to`, `reason_code`, `actor`, `timestamp`,
+`session_id`, `attempt_id`, `credit_effect` and a user-facing message. The console renders
+those messages verbatim, which is why the UI never says "request failed".
+
+### Entities
+
+- **Project** — credit boundary, concurrency limit, GPU allow-list, daily cap.
+- **Job** — logical submission: template, inputs, command, resource policy, budget, scheduling.
+- **Attempt** — one real execution try: GPU, account, session, fencing token, cost, exit reason.
+- **Session** — remote runtime: `REQUESTED→ASSIGNED→BOOTING→READY→BUSY→STOPPING→STOPPED`,
+  plus `ORPHANED`/`RECOVERING`. Always addressed by `job_id + session_id + fencing_token`.
+- **Lease** — 45 s confirmation window between `acquire` and `start`; expiry releases the GPU.
+- **Wallet** — `available`, `reserved`, `spent`; invariant `available + reserved + spent = granted`.
+- **LedgerEntry** — immutable `GRANT|HOLD|RELEASE|CAPTURE|REFUND` with balances after the fact.
+
+---
+
+## 4. Scheduling and money rules
+
+1. **Priority** (0–100), weights from the design document:
+   `0.28·Age + 0.24·FairShare + 0.18·QOS + 0.12·DeadlineUrgency + 0.10·CapabilityFit
+   + 0.08·BackfillFit − SizePenalty`.
+   The API returns the full breakdown, not just the number.
+2. **Queue position** is derived from that score; the pending reason is derived from the last
+   claim report (`no eligible GPU`, `412 conflict`, `budget hold`, `high-priority ahead`, …).
+3. **Claim order** follows the user's `gpu_preference`, filtered by VRAM, project allow-list and
+   account eligibility. Errors are classified before any retry:
+   - `503` → model temporarily out of stock, try next candidate, backoff;
+   - `412` → this account already holds the same model, skip account+model;
+   - ineligible / quota → permanently skip account+model for this job;
+   - timeout → status probe first, never re-acquire blindly;
+   - reclaimed → resume from checkpoint and requeue;
+   - balance exhausted → release the hold and pause with a user action.
+4. **Backoff:** 0 s, 15 s, 30 s, 60 s, 120 s, then 120 s with ±20 % jitter.
+5. **Billing:** estimate at submit
+   `rate × max_runtime × qos_multiplier + deploy_overhead + transfer`, hold it, capture actual
+   simulated minutes while running, warn at 80 %, stop at the cap, release the remainder at
+   finalize. No credits are charged while queued.
+6. **Preemption** is only offered to checkpointable jobs; it checkpoints, refunds unused hold and
+   requeues. Non-checkpointable jobs are never preempted.
+
+---
+
+## 5. API surface
+
+| Method | Path | Purpose |
+|---|---|---|
+| GET | `/v1/health` | liveness + engine tick counter |
+| GET | `/v1/overview` | dashboard aggregate |
+| GET | `/v1/templates` | task templates with defaults |
+| GET | `/v1/gpus` | catalog, rates, live inventory |
+| GET | `/v1/projects` | projects and wallets |
+| GET | `/v1/jobs` | jobs with derived queue/priority fields |
+| POST | `/v1/jobs` | submit (validate → price → hold → queue) |
+| GET | `/v1/jobs/{id}` | detail: attempts, transitions, breakdown, billing, logs |
+| POST | `/v1/jobs/{id}/actions/{action}` | cancel, retry, expand-gpu, enable-fallback, enable-migration, checkpoint, preempt |
+| GET | `/v1/wallet?project_id=` | wallet summary + recent entries |
+| GET | `/v1/ledger?project_id=` | append-only ledger |
+| GET | `/v1/admin/inventory` | accounts, sessions, orphan candidates |
+| GET | `/v1/events` | SSE stream of control-plane events |
+
+JSON is camelCase. Errors use `{ "error": { "code", "message", "action" } }` so the console can
+render the next step rather than a generic failure.
+
+---
+
+## 6. Frontend plan
+
+Design north star: **a quiet control room for borrowed compute** — paper-warm surfaces, ink
+type, hairline instrumentation, one copper accent reserved for the live/claiming moment.
+
+Pages (fixed navigation from the design document):
+
+1. **Workbench** — wallet strip, live queue, GPU inventory, recent jobs, "what to do next".
+2. **Submit** — 3-step wizard (source → inputs/resources → budget/review) with the candidate
+   comparison table (wait, runtime, credits, success rate, recommendation).
+3. **Queue** — position, pending reason, priority breakdown, one-click policy actions.
+4. **Jobs** — filterable list + detail: timeline, attempt history, billing, logs.
+5. **Projects** — projects, members, caps, templates.
+6. **Ledger** — wallet reconciliation and entry table.
+7. **Resources** — GPU catalog, rates, eligibility, connected accounts.
+8. **Admin** — inventory, sessions, orphan reaper status.
+
+Implementation rules: a single design-token stylesheet, semantic components (`Button`, `Chip`,
+`Panel`, `Meter`, `Sparkline`), no second UI library, no global state framework, accessibility
+first (focus rings, `aria-live` for status, 44 px targets), calm 160–240 ms easing.
+
+---
+
+## 7. Testing strategy
+
+- **Unit (Go):** state machine legality, estimator math, ledger invariants (including
+  over-hold/over-capture rejection), priority ordering, retry backoff, provider error mapping,
+  queue positions, backfill, budget fuse at 80 %/100 %, lease expiry, fencing mismatch.
+- **Integration (Go):** API-level happy path: submit → claim → smoke → run → settle; 503 → next
+  candidate; 412 → account skip; insufficient budget → `WAITING_BUDGET`; cancel refunds.
+- **Frontend:** Vitest + Testing Library for the API client, money/date formatters and the
+  submit reducer; `tsc --noEmit` and `vite build` as the compile gate.
+- **Manual:** run the daemon with `--demo`, exercise the console at desktop and 390 px widths.
+
+---
+
+## 8. Delivery order (atomic commits)
+
+| # | Commit intent |
+|---|---|
+| 1 | `docs: add development plan and repository scaffolding` |
+| 2 | `feat(domain): job state machine with guarded transitions` |
+| 3 | `feat(domain): GPU catalog, templates and cost estimator` |
+| 4 | `feat(ledger): append-only wallet with hold/capture/release invariants` |
+| 5 | `feat(priority): explainable multifactor priority engine` |
+| 6 | `feat(provider): adapter port with typed failures and simulated Colab` |
+| 7 | `feat(store): in-memory repositories behind a factory` |
+| 8 | `feat(scheduler): claim controller with lease, backoff and backfill` |
+| 9 | `feat(app): submit/action use cases and tick orchestration` |
+| 10 | `feat(api): JSON control-plane API and SSE event stream` |
+| 11 | `feat(cmd): runnable daemon with demo seed data` |
+| 12 | `feat(web): console shell and design tokens` |
+| 13 | `feat(web): workbench, queue and job detail` |
+| 14 | `feat(web): submission wizard with cost comparison` |
+| 15 | `feat(web): ledger, resources and admin views` |
+| 16 | `test(web): client, formatters and wizard reducer coverage` |
+| 17 | `docs: README, API examples and operating notes` |
+
+`design.md` is intentionally untracked and excluded from every commit.
