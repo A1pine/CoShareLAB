@@ -132,6 +132,21 @@ func seed(svc *app.Service, logger *slog.Logger) {
 		logger.Warn("seed grant", "error", err)
 		return
 	}
+	if err := svc.CreateProject(&domain.Project{
+		ID: "proj_signal", TenantID: "tenant_demo", Name: "Signal Lab",
+		OwnerID: "u_mei", Members: []domain.Member{
+			{UserID: "u_mei", Name: "Mei", Role: domain.RoleOwner},
+			{UserID: "u_lin", Name: "Lin", Role: domain.RoleMember},
+		},
+		DailyCreditLimit: 40, ConcurrencyLimit: 1,
+		AllowedGPUs: []domain.GPUModel{domain.GPUT4, domain.GPUL4},
+		DefaultQOS:  domain.QOSStandard, RetentionDays: 7, CreatedAt: time.Now(),
+	}); err != nil {
+		logger.Warn("seed second project", "error", err)
+	}
+	if err := svc.Grant("proj_signal", 120, "ledger.grant"); err != nil {
+		logger.Warn("seed second grant", "error", err)
+	}
 
 	jobs := []app.SubmitRequest{
 		{
@@ -189,6 +204,20 @@ func seed(svc *app.Service, logger *slog.Logger) {
 		if _, err := svc.Submit(request); err != nil {
 			logger.Warn("seed job", "name", request.DisplayName, "error", err)
 		}
+	}
+	if _, err := svc.Submit(app.SubmitRequest{
+		QuoteRequest: app.QuoteRequest{
+			ProjectID: "proj_signal", TemplateID: "whisper_batch",
+			Resource: domain.ResourcePolicy{
+				GPUPreference: []domain.GPUModel{domain.GPUT4}, MinVRAMGB: 16, AllowFallback: true,
+			},
+			Execution:  domain.Execution{MaxRuntimeMinutes: 25, SmokeTestSeconds: 2, CheckpointIntervalMins: 5},
+			Budget:     domain.BudgetPolicy{MaxCredits: 2.5, WarningThreshold: 0.8, AutoStopAtLimit: true},
+			Scheduling: domain.SchedulePolicy{QOS: domain.QOSInteractive},
+		},
+		DisplayName: "Podcast batch · 12 episodes", SubmittedBy: "u_mei",
+	}); err != nil {
+		logger.Warn("seed signal job", "error", err)
 	}
 	fmt.Println("seeded project proj_northlight with", len(jobs), "jobs")
 }
