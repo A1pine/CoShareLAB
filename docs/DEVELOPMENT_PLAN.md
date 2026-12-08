@@ -218,3 +218,22 @@ first (focus rings, `aria-live` for status, 44 px targets), calm 160–240 ms ea
 | 17 | `docs: README, API examples and operating notes` |
 
 `design.md` is intentionally untracked and excluded from every commit.
+
+---
+
+## 9. Internationalization contract (added mid-iteration)
+
+The product ships bilingual (Simplified Chinese / English) from day one.
+
+- **Transport:** every endpoint accepts `?lang=zh|en` or `Accept-Language`; responses carry
+  localized status, pending-reason, validation, event and ledger copy.
+- **Backend copy:** lifecycle and error copy lives in `internal/i18n` as stable keys
+  (`state.QUEUED`, `reason.account_conflict_412.message`, `error.budget_required.action`).
+  Domain records store keys, never rendered sentences, so a language switch never rewrites history.
+- **Catalog content:** template summaries, GPU positioning, QOS labels, input formats and known
+  failures have zh/en entries; the API resolves them per request.
+- **Frontend:** a single dictionary powers navigation, forms, tables and tooltips, with a header
+  switch persisted in `localStorage`. The client sends the active language on every request and
+  re-reads localized server copy when it changes.
+- **Invariant:** a missing key returns the key itself, which fails visible tests rather than
+  silently showing Chinese to an English user.
