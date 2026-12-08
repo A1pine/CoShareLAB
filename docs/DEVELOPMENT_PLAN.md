@@ -48,6 +48,7 @@ internal/priority          explainable multifactor priority engine
 internal/ledger            append-only wallet (hold / capture / release / refund / grant)
 internal/provider          adapter port + typed failures + simulated Colab adapter
 internal/store             in-memory repositories (single lock, copy-on-read)
+internal/events            producer/consumer broker for live SSE streams
 internal/domain            entities, state machine, GPU catalog, cost estimator
 web/                       React console (design system, pages, API client)
 ```
@@ -67,7 +68,7 @@ rules independently testable.
 | Pattern | Where | Rationale |
 |---|---|---|
 | Factory | `store.NewMemory`, `provider.New`, `api.New`, `app.New` | composition without globals; tests inject fakes |
-| Producer/consumer | `scheduler.Engine` tick loop -> claim channel -> worker goroutines | one slow provider call must not block the scheduler |
+| Producer/consumer | `events.Broker` publishes from the app; SSE handlers consume through buffered channels | a slow browser must never stall scheduling or billing |
 | Repository / port-adapter | `store.Store`, `provider.Adapter` | swap memory for Postgres / Colab without domain changes |
 | State machine | `domain.Job.Transition` | illegal transitions are impossible, audit trail is automatic |
 | Append-only ledger | `ledger.Service` | every credit movement is reconstructible and reconcilable |

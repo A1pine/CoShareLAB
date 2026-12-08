@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/cosharelab/cosharelab/internal/domain"
+	"github.com/cosharelab/cosharelab/internal/events"
 	"github.com/cosharelab/cosharelab/internal/i18n"
 	"github.com/cosharelab/cosharelab/internal/ledger"
 	"github.com/cosharelab/cosharelab/internal/provider"
@@ -47,6 +48,7 @@ type Config struct {
 	Catalog  *domain.Catalog
 	Engine   *scheduler.Engine
 	Provider provider.Adapter
+	Broker   *events.Broker
 	Clock    func() time.Time
 	// Step is the simulated time advanced by one Tick.
 	Step         time.Duration
@@ -61,6 +63,7 @@ type Service struct {
 	catalog  *domain.Catalog
 	engine   *scheduler.Engine
 	provider provider.Adapter
+	broker   *events.Broker
 	clock    func() time.Time
 	step     time.Duration
 	actor    string
@@ -83,10 +86,13 @@ func New(cfg Config) *Service {
 	if cfg.DefaultActor == "" {
 		cfg.DefaultActor = "scheduler"
 	}
+	if cfg.Broker == nil {
+		cfg.Broker = events.New(128)
+	}
 	return &Service{
 		repo: cfg.Repo, ledger: cfg.Ledger, catalog: cfg.Catalog, engine: cfg.Engine,
-		provider: cfg.Provider, clock: cfg.Clock, step: cfg.Step, actor: cfg.DefaultActor,
-		bundle: i18n.Default(), started: cfg.Clock(),
+		provider: cfg.Provider, broker: cfg.Broker, clock: cfg.Clock, step: cfg.Step,
+		actor: cfg.DefaultActor, bundle: i18n.Default(), started: cfg.Clock(),
 	}
 }
 
@@ -466,10 +472,14 @@ func (s *Service) emit(eventType string, job *domain.Job, actor, messageKey stri
 		data["actor"] = actor
 		data["state"] = string(job.State)
 	}
-	s.repo.AppendEvent(domain.Event{
+	event := domain.Event{
 		ID: domain.NewID("evt"), Type: eventType, At: s.now(),
 		JobID: jobID(job), ProjectID: projectID(job), MessageKey: messageKey, Data: data,
-	})
+	}
+	s.repo.AppendEvent(event)
+	if s.broker != nil {
+		s.broker.Publish(event)
+	}
 }
 
 func jobID(job *domain.Job) string {

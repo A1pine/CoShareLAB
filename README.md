@@ -134,6 +134,7 @@ internal/priority      explainable multifactor formula
 internal/ledger        append-only wallets and reconciliation
 internal/provider      adapter port + deterministic Colab simulator
 internal/store         in-memory repositories behind a factory
+internal/events        producer/consumer broker feeding SSE clients
 internal/domain        entities, state machine, catalog, estimator
 internal/i18n          bilingual copy catalog
 web/                   React 19 + TypeScript console

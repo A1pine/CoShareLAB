@@ -213,9 +213,9 @@ func (s *Server) projectID(r *http.Request) string {
 	return ""
 }
 
-// handleEventStream streams newly appended events as Server-Sent Events. It is
-// intentionally a polling bridge: the in-memory store is the source of truth
-// and no broker is required for the single-node deployment.
+// handleEventStream streams control-plane events as Server-Sent Events. The
+// service publishes into an in-process broker; this handler is the consumer, so
+// scheduling and billing never wait on a browser connection.
 func (s *Server) handleEventStream(w http.ResponseWriter, r *http.Request) {
 	flusher, ok := w.(http.Flusher)
 	if !ok {
@@ -227,37 +227,46 @@ func (s *Server) handleEventStream(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Connection", "keep-alive")
 	w.Header().Set("X-Accel-Buffering", "no")
 
-	seen := make(map[string]bool)
-	ticker := time.NewTicker(1200 * time.Millisecond)
-	defer ticker.Stop()
+	locale := localeOf(r)
+	channel, cancel := s.svc.SubscribeEvents()
+	defer cancel()
 
-	send := func() bool {
-		events := s.svc.Events(40, localeOf(r))
-		for i := len(events) - 1; i >= 0; i-- {
-			event := events[i]
-			if seen[event.ID] {
-				continue
-			}
-			seen[event.ID] = true
-			payload, err := json.Marshal(event)
-			if err != nil {
-				continue
-			}
-			fmt.Fprintf(w, "event: %s\nid: %s\ndata: %s\n\n", event.Type, event.ID, payload)
+	seen := make(map[string]bool)
+	write := func(event app.EventView) {
+		if seen[event.ID] {
+			return
 		}
-		fmt.Fprint(w, ": keepalive\n\n")
-		flusher.Flush()
-		return len(seen) <= 200
+		seen[event.ID] = true
+		payload, err := json.Marshal(event)
+		if err != nil {
+			return
+		}
+		fmt.Fprintf(w, "event: %s\nid: %s\ndata: %s\n\n", event.Type, event.ID, payload)
 	}
 
-	send()
+	// Replay the latest snapshot, then follow the live stream.
+	for _, event := range s.svc.Events(20, locale) {
+		write(event)
+	}
+	fmt.Fprint(w, ": keepalive\n\n")
+	flusher.Flush()
+
+	heartbeat := time.NewTicker(20 * time.Second)
+	defer heartbeat.Stop()
 	for {
 		select {
 		case <-r.Context().Done():
 			return
-		case <-ticker.C:
-			if !send() {
-				// Bound memory for long-lived dev sessions.
+		case event, open := <-channel:
+			if !open {
+				return
+			}
+			write(s.svc.LocalizedEvent(event, locale))
+			flusher.Flush()
+		case <-heartbeat.C:
+			fmt.Fprint(w, ": keepalive\n\n")
+			flusher.Flush()
+			if len(seen) > 500 {
 				seen = make(map[string]bool)
 			}
 		}

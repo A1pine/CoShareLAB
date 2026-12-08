@@ -489,3 +489,23 @@ func abs(v float64) float64 {
 	}
 	return v
 }
+
+func TestEventsArePublishedToLiveSubscribers(t *testing.T) {
+	h := newHarness(t, defaultAccounts(), map[domain.GPUModel]int{domain.GPUL4: 1}, 100)
+	channel, cancel := h.svc.SubscribeEvents()
+	defer cancel()
+
+	submit(t, h)
+
+	select {
+	case event := <-channel:
+		if event.Type != domain.EventJobCreated && event.Type != domain.EventJobQueued {
+			t.Fatalf("event type = %s", event.Type)
+		}
+		if event.JobID == "" {
+			t.Fatal("event must carry the job id")
+		}
+	case <-time.After(time.Second):
+		t.Fatal("subscriber received no event")
+	}
+}

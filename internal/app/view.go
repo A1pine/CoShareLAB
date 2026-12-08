@@ -348,13 +348,27 @@ func (s *Service) Events(limit int, locales ...i18n.Locale) []EventView {
 	events := s.repo.Events(limit)
 	out := make([]EventView, 0, len(events))
 	for _, event := range events {
-		out = append(out, EventView{
-			ID: event.ID, Type: event.Type, At: event.At, JobID: event.JobID,
-			ProjectID: event.ProjectID, Data: event.Data,
-			Message: s.bundle.T(locale, event.MessageKey, nil),
-		})
+		out = append(out, s.localizedEvent(event, locale))
 	}
 	return out
+}
+
+// SubscribeEvents returns a live event stream for SSE transports.
+func (s *Service) SubscribeEvents() (<-chan domain.Event, func()) {
+	return s.broker.Subscribe()
+}
+
+// LocalizedEvent renders one event in the requested language.
+func (s *Service) LocalizedEvent(event domain.Event, locales ...i18n.Locale) EventView {
+	return s.localizedEvent(event, s.locale(locales))
+}
+
+func (s *Service) localizedEvent(event domain.Event, locale i18n.Locale) EventView {
+	return EventView{
+		ID: event.ID, Type: event.Type, At: event.At, JobID: event.JobID,
+		ProjectID: event.ProjectID, Data: event.Data,
+		Message: s.bundle.T(locale, event.MessageKey, nil),
+	}
 }
 
 // Admin returns inventory and live sessions.
