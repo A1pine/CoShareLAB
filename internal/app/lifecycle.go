@@ -200,7 +200,7 @@ func (s *Service) checkpointLocked(ctx context.Context, job *domain.Job, actor s
 		return err
 	}
 	if err := job.ApplyTransition(domain.TransitionInput{
-		To: domain.StateRunning, ReasonCode: domain.ReasonCheckpointed, Actor: actor, At: now,
+		To: domain.StateRunning, ReasonCode: domain.ReasonCheckpointDone, Actor: actor, At: now,
 	}); err != nil {
 		return err
 	}
@@ -321,7 +321,7 @@ func (s *Service) settleLeases(ctx context.Context, now time.Time, report *TickR
 			session.State = domain.SessionReady
 			session.StartedAt = timePtr(now)
 			if err := job.ApplyTransition(domain.TransitionInput{
-				To: domain.StateStarting, ReasonCode: domain.ReasonClaimSucceeded,
+				To: domain.StateStarting, ReasonCode: domain.ReasonSessionReady,
 				Actor: s.actor, At: now, SessionID: session.ID, AttemptID: session.AttemptID,
 			}); err != nil {
 				return err
@@ -393,7 +393,7 @@ func (s *Service) advanceActive(ctx context.Context, now time.Time, report *Tick
 		switch job.State {
 		case domain.StateStarting:
 			if err := job.ApplyTransition(domain.TransitionInput{
-				To: domain.StateSmokeTest, ReasonCode: domain.ReasonStarted, Actor: s.actor, At: now,
+				To: domain.StateSmokeTest, ReasonCode: domain.ReasonSmokeStarted, Actor: s.actor, At: now,
 			}); err != nil {
 				return err
 			}
@@ -491,7 +491,7 @@ func (s *Service) runStep(ctx context.Context, job *domain.Job, now time.Time, r
 					SessionID: session.ID, AttemptID: attempt.ID,
 				})
 				_ = job.ApplyTransition(domain.TransitionInput{
-					To: domain.StateRunning, ReasonCode: domain.ReasonCheckpointed, Actor: s.actor, At: now,
+					To: domain.StateRunning, ReasonCode: domain.ReasonCheckpointDone, Actor: s.actor, At: now,
 					SessionID: session.ID, AttemptID: attempt.ID,
 				})
 				job.CheckpointAt = timePtr(now)
@@ -512,7 +512,7 @@ func (s *Service) runStep(ctx context.Context, job *domain.Job, now time.Time, r
 
 	if job.Progress >= 1 {
 		if err := job.ApplyTransition(domain.TransitionInput{
-			To: domain.StateFinalizing, ReasonCode: domain.ReasonFinalized, Actor: s.actor, At: now,
+			To: domain.StateFinalizing, ReasonCode: domain.ReasonFinalizing, Actor: s.actor, At: now,
 			SessionID: session.ID, AttemptID: attempt.ID,
 		}); err != nil {
 			return err
@@ -535,7 +535,7 @@ func (s *Service) runStep(ctx context.Context, job *domain.Job, now time.Time, r
 func (s *Service) finalizeSuccess(ctx context.Context, job *domain.Job, now time.Time, report *TickReport) error {
 	if job.State == domain.StateRunning {
 		if err := job.ApplyTransition(domain.TransitionInput{
-			To: domain.StateFinalizing, ReasonCode: domain.ReasonFinalized, Actor: s.actor, At: now,
+			To: domain.StateFinalizing, ReasonCode: domain.ReasonFinalizing, Actor: s.actor, At: now,
 		}); err != nil {
 			return err
 		}
