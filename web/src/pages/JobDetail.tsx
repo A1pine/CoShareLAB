@@ -6,8 +6,6 @@ import { usePolling } from "../hooks";
 import { useI18n } from "../i18n";
 import { Link } from "../router";
 
-const ACTIVE = ["QUEUED", "WAITING_BUDGET", "CLAIMING", "OFFERED", "STARTING", "SMOKE_TEST", "RUNNING", "CHECKPOINTING", "FINALIZING"];
-
 export function JobDetail({ jobId, navigate }: { jobId: string; navigate: (to: string) => void }) {
   const { t, lang } = useI18n();
   const state = usePolling(() => api.job(jobId), [jobId, lang], 2000);
@@ -223,7 +221,6 @@ export function JobDetail({ jobId, navigate }: { jobId: string; navigate: (to: s
           )}
         </aside>
       </div>
-      <p className="page-footnote">{ACTIVE.includes(job.state) ? job.stateMessage : job.stateMessage}</p>
     </div>
   );
 }

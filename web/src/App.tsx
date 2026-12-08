@@ -60,8 +60,8 @@ export function App() {
     if (path.startsWith("/jobs/")) {
       return <JobDetail jobId={decodeURIComponent(path.slice(6))} navigate={route.navigate} />;
     }
-    if (path === "/projects") return <Projects projectId={activeProjectId} />;
-    if (path === "/ledger") return <Ledger projectId={activeProjectId} />;
+    if (path === "/projects") return <Projects projectId={activeProjectId} onSelect={setProjectId} />;
+    if (path === "/ledger") return <Ledger projectId={activeProjectId} navigate={route.navigate} />;
     if (path === "/resources") return <Resources />;
     if (path === "/admin") return <Admin />;
     return (

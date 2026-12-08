@@ -210,6 +210,7 @@ const zh: Record<string, string> = {
   "projects.templates": "任务模板",
   "projects.templatesHint": "模板决定默认 GPU、试跑命令、Checkpoint 方式和常见故障处理。",
   "projects.empty": "还没有项目。",
+  "projects.select": "设为当前项目",
   "ledger.title": "积分账本",
   "ledger.subtitle": "每一笔移动都可重放、可对账。",
   "ledger.reconciled": "账本已对账",
@@ -467,6 +468,7 @@ const en: Record<string, string> = {
   "projects.templates": "Task templates",
   "projects.templatesHint": "A template fixes default GPUs, smoke command, checkpointing and known failures.",
   "projects.empty": "No projects yet.",
+  "projects.select": "Use this project",
   "ledger.title": "Credit ledger",
   "ledger.subtitle": "Every movement is replayable and reconcilable.",
   "ledger.reconciled": "Ledger reconciled",
@@ -560,8 +562,11 @@ export function translate(lang: Lang, key: string, params?: Record<string, strin
 export function LanguageProvider({ children }: { children: ReactNode }) {
   const [lang, setLangState] = useState<Lang>(() => {
     try {
-      return initialLang();
+      const initial = initialLang();
+      setApiLang(initial);
+      return initial;
     } catch {
+      setApiLang("zh");
       return "zh";
     }
   });
@@ -574,6 +579,7 @@ export function LanguageProvider({ children }: { children: ReactNode }) {
       // Storage may be blocked; language still works for this session.
     }
     document.documentElement.lang = lang === "zh" ? "zh-CN" : "en";
+    document.title = lang === "zh" ? "CoShareLAB · 卡时分发台" : "CoShareLAB · GPU control plane";
   }, [lang]);
 
   const setLang = useCallback((next: Lang) => setLangState(next), []);

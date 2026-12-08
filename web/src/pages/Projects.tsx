@@ -1,10 +1,10 @@
 import { api } from "../api";
-import { Chip, EmptyState, ErrorState, LoadingState, PageHeader, Panel, Stat } from "../components";
+import { Button, Chip, EmptyState, ErrorState, LoadingState, PageHeader, Panel, Stat } from "../components";
 import { formatCredits } from "../format";
 import { usePolling } from "../hooks";
 import { useI18n } from "../i18n";
 
-export function Projects({ projectId }: { projectId: string }) {
+export function Projects({ projectId, onSelect }: { projectId: string; onSelect: (id: string) => void }) {
   const { t, lang } = useI18n();
   const state = usePolling(api.projects, [lang], 15000);
   const templatesState = usePolling(api.templates, [lang], 30000);
@@ -32,7 +32,11 @@ export function Projects({ projectId }: { projectId: string }) {
                   <h2>{project.name}</h2>
                   <p className="mono">{project.id}</p>
                 </div>
-                {project.id === projectId && <Chip tone="copper" dot>{t("workbench.title")}</Chip>}
+                {project.id === projectId ? (
+                  <Chip tone="copper" dot>{t("workbench.title")}</Chip>
+                ) : (
+                  <Button size="sm" onClick={() => onSelect(project.id)}>{t("projects.select")}</Button>
+                )}
               </header>
 
               <dl className="definition definition--tight">
