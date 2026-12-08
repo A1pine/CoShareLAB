@@ -1,0 +1,159 @@
+# CoShareLAB
+
+A multi-tenant GPU job control plane for borrowed Colab capacity. Users express intent —
+task, resources, deadline, budget — and the platform prices it, queues it fairly, claims a GPU,
+runs a smoke test, settles actual usage and explains every step in Chinese or English.
+
+This repository is a runnable vertical slice: a Go control plane with a simulated Colab
+provider, a bilingual React console, and tests for the rules that must not be guessed —
+state transitions, credit invariants, claiming errors, leases and budget fuses.
+
+```
+┌──────────────┐      ┌─────────────────────────────────────────────┐
+│ React console│─────▶│ Go control plane                            │
+│ zh / en      │ HTTP │ api → app → {scheduler, ledger, store}       │
+└──────────────┘ SSE  │              ↘ provider.Adapter (simulated) │
+                      └─────────────────────────────────────────────┘
+```
+
+## Quick start
+
+Requirements: Go 1.24+, Node 20+.
+
+```sh
+# terminal 1 — control plane with demo data on :8080
+go run ./cmd/cosharelabd
+
+# terminal 2 — console on :5173 (proxies /v1 to :8080)
+cd web
+npm install
+npm run dev
+```
+
+Open <http://localhost:5173>. With `-demo=true` (default) the daemon seeds
+`Northlight Studio`, grants 240 credits and submits four jobs across interactive, standard,
+batch and opportunistic tiers.
+
+Production-style single binary:
+
+```sh
+cd web && npm run build
+cd .. && go build -o bin/cosharelabd ./cmd/cosharelabd
+./bin/cosharelabd -addr :8080 -static web/dist
+```
+
+Flags: `-addr`, `-static`, `-tick` (real interval, default 900 ms), `-step` (simulated time per
+tick, default 30 s), `-provider`, `-demo`.
+
+## What the slice proves
+
+| Rule | Where it is enforced | Where it is tested |
+|---|---|---|
+| Illegal job transitions are impossible | `domain.Job.ApplyTransition` | `domain/state_test.go` |
+| A faster card can be cheaper overall | `domain.Catalog.Estimate` | `domain/catalog_test.go` |
+| Credits cannot be oversubscribed | append-only `ledger.Service` | `ledger/ledger_test.go` |
+| Priority is explainable, not a black box | `priority.Compute` | `priority/priority_test.go` |
+| 503 / 412 / ineligible / balance are distinct | `provider.Error` + scheduler claim | `provider/simulator_test.go` |
+| A lease expires and returns the GPU | `app.settleLeases` | `app/lifecycle_test.go` |
+| Budget warns at 80 %, hard-stops at 100 % | `app.runStep` | `app/lifecycle_test.go` |
+| Cancelling before start refunds fully | `app.cancelLocked` | `app/lifecycle_test.go` |
+| English and Chinese never fall back to a raw key | `i18n.Bundle` | `i18n/i18n_test.go` |
+
+## API
+
+All endpoints accept `?lang=zh|en` or `Accept-Language`. Errors are `{ "error": { "code",
+"message", "action", "field" } }` so the UI can show the next step instead of a generic failure.
+
+```sh
+curl 'localhost:8080/v1/health'
+curl 'localhost:8080/v1/overview?lang=en'
+curl 'localhost:8080/v1/templates?lang=zh'
+
+curl -X POST localhost:8080/v1/jobs \
+  -H 'Content-Type: application/json' -H 'X-CoShare-User: u_lin' \
+  -d '{
+    "projectId": "proj_northlight",
+    "templateId": "video_super_resolution",
+    "displayName": "Reel 05",
+    "resource": { "gpuPreference": ["L4","A100","T4"], "minVramGb": 24,
+                  "allowFallback": true, "maxWaitMinutes": 30 },
+    "execution": { "command": "python run_super_resolution.py",
+                   "maxRuntimeMinutes": 60, "smokeTestSeconds": 2,
+                   "checkpointIntervalMinutes": 5 },
+    "budget": { "maxCredits": 8, "warningThreshold": 0.8, "autoStopAtLimit": true },
+    "scheduling": { "qos": "standard" }
+  }'
+
+curl -X POST localhost:8080/v1/jobs/<id>/actions/cancel
+curl 'localhost:8080/v1/events/stream?lang=en'   # SSE
+```
+
+Full route list is in [`docs/DEVELOPMENT_PLAN.md`](docs/DEVELOPMENT_PLAN.md).
+
+## Job lifecycle
+
+```
+DRAFT → VALIDATING → WAITING_BUDGET → QUEUED → CLAIMING → OFFERED → STARTING
+      → SMOKE_TEST → RUNNING → CHECKPOINTING → FINALIZING → SUCCEEDED
+```
+
+Side branches cover lease expiry (`OFFERED → QUEUED`), reclaim (`RUNNING → REQUEUED`),
+preemption (`RUNNING → PREEMPTED → QUEUED`), budget hard stop, failure and cancellation.
+Every transition stores a reason key, actor, timestamp, session/attempt and credit effect.
+
+## Scheduling and credits
+
+- Priority = `0.28·Age + 0.24·FairShare + 0.18·QOS + 0.12·DeadlineUrgency
+  + 0.10·CapabilityFit + 0.08·BackfillFit − SizePenalty`; the breakdown is returned by the API.
+- Claim order follows `gpu_preference`, filtered by VRAM, project allow-list and account
+  eligibility. Backoff is `0, 15, 30, 60, 120 s`, then `120 s ±20 %`.
+- `503` tries the next model; `412` skips account+model; ineligible/quota is permanent;
+  external balance exhaustion releases the hold and pauses; a stale fencing token can never
+  stop a session.
+- Submit holds `min(budget, rate × max_runtime + deploy + transfer)`. Running captures actual
+  simulated minutes, warns at the configured threshold, hard-stops at the cap and releases the
+  remainder at finalize. Queued time is free.
+
+## Internationalization
+
+- `internal/i18n` owns statuses, pending reasons, validation errors, event copy, ledger notes,
+  template summaries, GPU positioning and QOS labels in zh/en.
+- Domain records store keys (e.g. `reason.lease_expired.message`), never rendered sentences.
+- Catalog content is resolved per request; the console sends the active language and shows a
+  `中 / EN` switch that persists in `localStorage`.
+- A missing key returns the key itself, so tests catch gaps instead of silently showing Chinese.
+
+## Layout
+
+```
+cmd/cosharelabd        process wiring, demo seed, scheduler loop
+internal/api           HTTP/SSE transport and error envelope
+internal/app           use cases, tick orchestration, view projection
+internal/scheduler     queue planning, fenced claiming, backoff
+internal/priority      explainable multifactor formula
+internal/ledger        append-only wallets and reconciliation
+internal/provider      adapter port + deterministic Colab simulator
+internal/store         in-memory repositories behind a factory
+internal/domain        entities, state machine, catalog, estimator
+internal/i18n          bilingual copy catalog
+web/                   React 19 + TypeScript console
+```
+
+## Tests
+
+```sh
+go test ./...            # domain, ledger, priority, provider, scheduler, store, app, api
+go test -race ./internal/app ./internal/ledger ./internal/scheduler
+cd web && npm test       # formatters, dictionary parity, submission reducer
+cd web && npx tsc --noEmit && npm run build
+```
+
+## Known limits (intentional)
+
+- The store is in memory; restarting the daemon resets jobs and wallets.
+- The provider is a deterministic simulator, not Google OAuth/Colab Runtime.
+- Authentication is a demo actor header, not real RBAC enforcement.
+- Object storage, NATS/Postgres, Prometheus and a watchdog process are ports, not deployments.
+- Simulation advances 30 s of runtime per 900 ms tick; production would reconcile real clocks.
+
+`design.md` is the source product brief and is intentionally untracked.
