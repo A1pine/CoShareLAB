@@ -18,6 +18,7 @@ type harness struct {
 	svc      *app.Service
 	provider provider.Adapter
 	ledger   *ledger.Service
+	repo     store.Repository
 	now      *time.Time
 }
 
@@ -50,7 +51,7 @@ func newHarness(t *testing.T, accounts []provider.AccountConfig, stock map[domai
 			t.Fatalf("grant: %v", err)
 		}
 	}
-	return &harness{svc: svc, provider: adapter, ledger: wallet, now: &now}
+	return &harness{svc: svc, provider: adapter, ledger: wallet, repo: repo, now: &now}
 }
 
 func defaultAccounts() []provider.AccountConfig {
@@ -507,5 +508,46 @@ func TestEventsArePublishedToLiveSubscribers(t *testing.T) {
 		}
 	case <-time.After(time.Second):
 		t.Fatal("subscriber received no event")
+	}
+}
+
+func TestDailyProjectLimitRejectsSubmission(t *testing.T) {
+	h := newHarness(t, defaultAccounts(), map[domain.GPUModel]int{domain.GPUL4: 1}, 100)
+	if err := h.svc.CreateProject(&domain.Project{
+		ID: "proj_daily", Name: "Daily", DailyCreditLimit: 1,
+		ConcurrencyLimit: 2, DefaultQOS: domain.QOSStandard,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := h.svc.Grant("proj_daily", 100, "seed"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := h.ledger.Hold("proj_daily", "job_history", 1, "test", *h.now); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := h.ledger.Capture("proj_daily", "job_history", 1, "test", *h.now); err != nil {
+		t.Fatal(err)
+	}
+
+	_, err := h.svc.Submit(englishRequest("proj_daily"))
+	var validation *app.ValidationError
+	if !errors.As(err, &validation) || validation.Code != "daily_limit_reached" {
+		t.Fatalf("err = %v, want daily_limit_reached", err)
+	}
+}
+
+func TestOrphanSessionIsReaped(t *testing.T) {
+	h := newHarness(t, defaultAccounts(), map[domain.GPUModel]int{domain.GPUL4: 1}, 100)
+	orphan := &domain.Session{
+		ID: "ses_orphan", AccountID: "acc_1", JobID: "job_missing", AttemptID: "att_x",
+		GPU: domain.GPUL4, FencingToken: "fen_x", State: domain.SessionAssigned,
+		LeaseExpiresAt: h.now.Add(time.Minute), CreatedAt: *h.now,
+	}
+	if err := h.repo.SaveSession(orphan); err != nil {
+		t.Fatal(err)
+	}
+	tick(t, h)
+	if sessions := h.repo.Sessions(); len(sessions) != 0 {
+		t.Fatalf("orphan survived: %+v", sessions)
 	}
 }

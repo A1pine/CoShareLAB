@@ -139,4 +139,5 @@ const (
 	ReasonFallbackEnabled    = "fallback_enabled"
 	ReasonMigrationEnabled   = "migration_enabled"
 	ReasonMaxWaitExceeded    = "max_wait_exceeded"
+	ReasonOrphanReaped       = "orphan_reaped"
 )

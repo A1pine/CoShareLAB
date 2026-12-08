@@ -254,6 +254,7 @@ func Default() *Bundle {
 		{"ready", "资源满足，即将申请 GPU", "Resources are available; claiming next"},
 		{"concurrency_limit", "项目并发已满", "The project concurrency limit is reached"},
 		{"fencing_mismatch", "会话所有权校验失败，已放弃本次操作", "Session fencing check failed; the operation was abandoned"},
+		{"orphan_reaped", "发现无人认领的会话，已回收", "An orphaned session was found and released"},
 	} {
 		add("reason."+entry.code+".message", entry.zh, entry.en)
 	}
@@ -299,6 +300,7 @@ func Default() *Bundle {
 		{"budget_required", "必须设置积分预算上限", "A credit budget cap is required"},
 		{"warning_invalid", "预算提醒阈值必须在 0 和 1 之间", "The warning threshold must be between 0 and 1"},
 		{"deadline_past", "截止时间早于当前时间", "The deadline is in the past"},
+		{"daily_limit_reached", "项目今日积分额度已用完", "The project daily credit limit is exhausted"},
 		{"no_candidate", "没有 GPU 满足项目的白名单与显存要求", "No GPU satisfies the project allow-list and VRAM requirement"},
 		{"vram_unsatisfied", "所有候选 GPU 都无法满足最低显存要求", "No candidate GPU meets the minimum VRAM"},
 		{"action_unknown", "未知操作", "Unknown action"},
@@ -326,6 +328,7 @@ func Default() *Bundle {
 		{"runtime_limit", "缩短最长运行时间或提升服务档位", "Shorten the runtime or raise the service tier"},
 		{"budget_required", "填写可接受的最高积分", "Enter the maximum credits you accept"},
 		{"deadline_past", "重新选择截止时间", "Choose a future deadline"},
+		{"daily_limit_reached", "明天再提交，或联系项目管理员提高额度", "Try tomorrow, or ask a project admin to raise the limit"},
 		{"no_candidate", "扩大 GPU 候选范围或降低最低显存", "Expand the GPU candidates or lower the VRAM floor"},
 		{"vram_unsatisfied", "选择显存更大的 GPU 或降低要求", "Choose a larger GPU or lower the requirement"},
 		{"already_finished", "无需重复操作", "No action needed"},
@@ -385,6 +388,7 @@ func Default() *Bundle {
 		{"budget.warning", "预算提醒", "Budget warning"},
 		{"budget.stopped", "预算硬上限停止", "Budget hard stop"},
 		{"session.lease_expired", "确认租约过期", "Confirmation lease expired"},
+		{"session.orphan_reaped", "已回收孤儿会话", "Orphaned session released"},
 	} {
 		add("event."+entry.event, entry.zh, entry.en)
 	}

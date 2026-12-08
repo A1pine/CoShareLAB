@@ -286,6 +286,9 @@ func (s *Service) prepare(req QuoteRequest) (prepared, error) {
 	if scheduling.Deadline != nil && scheduling.Deadline.Before(s.now()) {
 		return prep, &ValidationError{Code: "deadline_past", Field: "scheduling.deadline"}
 	}
+	if project.DailyCreditLimit > 0 && s.spentToday(project.ID, s.now()) >= project.DailyCreditLimit {
+		return prep, &ValidationError{Code: "daily_limit_reached", Field: "budget.maxCredits"}
+	}
 
 	candidates := append([]domain.GPUModel(nil), gpus...)
 	if resource.AllowFallback {
@@ -325,6 +328,16 @@ func (s *Service) prepare(req QuoteRequest) (prepared, error) {
 	prep.primary = choosePrimary(prep.estimates)
 	prep.hold = s.requestedHold(prep)
 	return prep, nil
+}
+
+func (s *Service) spentToday(projectID string, now time.Time) float64 {
+	var spent float64
+	for _, entry := range s.ledger.Entries(projectID, 0) {
+		if entry.Kind == ledger.KindCapture && sameDay(entry.At, now) {
+			spent += entry.Amount
+		}
+	}
+	return round3(spent)
 }
 
 func (s *Service) requestedHold(prep prepared) float64 {
@@ -505,6 +518,9 @@ func (s *Service) Tick(ctx context.Context) (TickReport, error) {
 	now := s.now()
 	report := TickReport{Tick: s.ticks}
 
+	if err := s.reapOrphans(ctx); err != nil {
+		return report, err
+	}
 	if err := s.resumeWaitingBudget(now, &report); err != nil {
 		return report, err
 	}

@@ -101,4 +101,5 @@ const (
 	EventBudgetWarning      = "budget.warning"
 	EventBudgetStopped      = "budget.stopped"
 	EventLeaseExpired       = "session.lease_expired"
+	EventOrphanReaped       = "session.orphan_reaped"
 )

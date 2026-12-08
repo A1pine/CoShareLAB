@@ -248,6 +248,24 @@ func (s *Service) preemptLocked(ctx context.Context, job *domain.Job, actor stri
 
 // ---- Tick phases -------------------------------------------------------
 
+// reapOrphans releases any remote session that no longer belongs to an active
+// job. This is the control-plane safety net for crashes and stale workers.
+func (s *Service) reapOrphans(ctx context.Context) error {
+	for _, session := range s.repo.Sessions() {
+		job, ok := s.repo.Job(session.JobID)
+		active := ok && (job.State.OccupiesResources() || job.State == domain.StateOffered)
+		if active {
+			continue
+		}
+		_ = s.provider.Stop(ctx, sessionRef(session))
+		_ = s.repo.DeleteSession(session.ID)
+		s.emit(domain.EventOrphanReaped, job, s.actor, "reason.orphan_reaped.message", map[string]any{
+			"sessionId": session.ID, "gpu": session.GPU,
+		})
+	}
+	return nil
+}
+
 func (s *Service) resumeWaitingBudget(now time.Time, report *TickReport) error {
 	for _, job := range s.repo.Jobs() {
 		if job.State != domain.StateWaitingBudget {

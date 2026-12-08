@@ -154,7 +154,9 @@ cd web && npx tsc --noEmit && npm run build
 - The store is in memory; restarting the daemon resets jobs and wallets.
 - The provider is a deterministic simulator, not Google OAuth/Colab Runtime.
 - Authentication is a demo actor header, not real RBAC enforcement.
-- Object storage, NATS/Postgres, Prometheus and a watchdog process are ports, not deployments.
+- Object storage, NATS/Postgres, Prometheus and an external watchdog are ports, not deployments.
+- Off-peak scheduling windows, reservations, true dual-GPU migration and admin force-stop are not
+  wired yet; the flags and event vocabulary exist so they can be added without schema changes.
 - Simulation advances 30 s of runtime per 900 ms tick; production would reconcile real clocks.
 
 `design.md` is the source product brief and is intentionally untracked.

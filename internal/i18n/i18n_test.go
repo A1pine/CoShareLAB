@@ -76,7 +76,7 @@ func TestEveryStateAndReasonHasCopy(t *testing.T) {
 		domain.ReasonReclaimed, domain.ReasonRuntimeExceeded, domain.ReasonBudgetWarning,
 		domain.ReasonBudgetHardStop, domain.ReasonRetryRequested, domain.ReasonCancelled,
 		domain.ReasonGPUPolicyExpanded, domain.ReasonFallbackEnabled,
-		domain.ReasonMigrationEnabled, domain.ReasonMaxWaitExceeded,
+		domain.ReasonMigrationEnabled, domain.ReasonMaxWaitExceeded, domain.ReasonOrphanReaped,
 	}
 	for _, code := range reasons {
 		if !bundle.Has("reason." + code + ".message") {
