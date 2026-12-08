@@ -149,6 +149,7 @@ type RemoteSession struct {
 	State          string          `json:"state"`
 	CreatedAt      time.Time       `json:"createdAt"`
 	LeaseExpiresAt time.Time       `json:"leaseExpiresAt"`
+	Region         string          `json:"region,omitempty"`
 	FencingToken   string          `json:"-"`
 }
 

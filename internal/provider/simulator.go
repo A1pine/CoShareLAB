@@ -264,6 +264,7 @@ func (s *Simulator) Acquire(_ context.Context, req AcquireRequest) (AcquiredSess
 		State:          string(domain.SessionAssigned),
 		CreatedAt:      now,
 		LeaseExpiresAt: now.Add(s.leaseTTL),
+		Region:         account.config.Region,
 		FencingToken:   req.FencingToken,
 	}
 	s.sessions[session.ID] = session
@@ -392,7 +393,7 @@ func accountHasModel(sessions map[string]*RemoteSession, accountID string, model
 func acquiredFrom(session *RemoteSession) AcquiredSession {
 	return AcquiredSession{
 		SessionID: session.ID, AccountID: session.AccountID, GPU: session.GPU,
-		ExpiresAt: session.LeaseExpiresAt, ProviderCostUnits: 0.4,
+		ExpiresAt: session.LeaseExpiresAt, Region: session.Region, ProviderCostUnits: 0.4,
 	}
 }
 
