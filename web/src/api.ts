@@ -1,0 +1,449 @@
+/** Typed client for the CoShareLAB control plane. The API is the source of
+ * truth; every view is a projection of these payloads. */
+export type Lang = "zh" | "en";
+
+let activeLang: Lang = "zh";
+
+export function setApiLang(lang: Lang) {
+  activeLang = lang;
+}
+
+export interface BilingualText {
+  zh: string;
+  en: string;
+}
+
+export interface Money {
+  projectId: string;
+  granted: number;
+  available: number;
+  reserved: number;
+  spent: number;
+}
+
+export interface LedgerEntry {
+  id: string;
+  projectId: string;
+  jobId?: string;
+  kind: "GRANT" | "HOLD" | "RELEASE" | "CAPTURE" | "REFUND";
+  amount: number;
+  available: number;
+  reserved: number;
+  spent: number;
+  noteKey?: string;
+  note?: string;
+  at: string;
+}
+
+export interface Project {
+  id: string;
+  tenantId: string;
+  name: string;
+  ownerId: string;
+  members: { userId: string; name: string; role: "owner" | "admin" | "member" }[];
+  dailyCreditLimit: number;
+  concurrencyLimit: number;
+  allowedGpus: string[];
+  defaultQos: string;
+  retentionDays: number;
+  createdAt: string;
+}
+
+export interface Template {
+  id: string;
+  name: string;
+  category: string;
+  summary: string;
+  minVramGb: number;
+  baseMinutes: number;
+  deployMinutes: number;
+  defaultGpus: string[];
+  smokeSeconds: number;
+  checkpointMinutes: number;
+  defaultCommand: string;
+  smokeCommand: string;
+  inputFormats: string[];
+  checkpointHint: string;
+  outputHint: string;
+  commonFailures: { code: string; message: string; action: string }[];
+}
+
+export interface GpuSpec {
+  model: string;
+  label: string;
+  vramGb: number;
+  ratePerMinute: number;
+  speedFactor: number;
+  successRate: number;
+  waitLowMinutes: number;
+  waitHighMinutes: number;
+  positioning: string;
+  scenarios: string[];
+  defaultFallback: boolean;
+  stock: number;
+}
+
+export interface CostEstimate {
+  gpu: string;
+  runtimeMinutes: number;
+  deployMinutes: number;
+  ratePerMinute: number;
+  qosMultiplier: number;
+  computeCredits: number;
+  overheadCredits: number;
+  transferCredits: number;
+  totalCredits: number;
+  lowCredits: number;
+  highCredits: number;
+  waitLowMinutes: number;
+  waitHighMinutes: number;
+  successRate: number;
+  fitsVram: boolean;
+  recommended: boolean;
+  fallback: boolean;
+  assumptions?: BilingualText[];
+}
+
+export interface Quote {
+  template: Template;
+  estimates: CostEstimate[];
+  recommended?: CostEstimate;
+  requestedHold: number;
+  maxRuntimeMinutes: number;
+  effectiveMinVramGb: number;
+  warnings?: string[];
+}
+
+export interface Rejection {
+  gpu: string;
+  accountId: string;
+  code: string;
+  message: string;
+  permanent: boolean;
+  at: string;
+}
+
+export interface ClaimReport {
+  attempts: number;
+  backoffStep: number;
+  lastReasonCode?: string;
+  lastMessage?: string;
+  lastAction?: string;
+  nextRetryAt?: string;
+  candidateGpus?: string[];
+  rejections?: Rejection[];
+}
+
+export interface Attempt {
+  id: string;
+  jobId: string;
+  number: number;
+  gpu: string;
+  accountId: string;
+  sessionId: string;
+  fencingToken: string;
+  state: string;
+  startedAt?: string;
+  endedAt?: string;
+  credits: number;
+  exitReason?: string;
+  plannedMinutes: number;
+  deployCharged: boolean;
+}
+
+export interface Transition {
+  from: string;
+  to: string;
+  reasonCode: string;
+  actor: string;
+  at: string;
+  sessionId?: string;
+  attemptId?: string;
+  creditEffect?: string;
+  messageKey: string;
+  message: string;
+}
+
+export interface ReasonView {
+  code: string;
+  message: string;
+  action: string;
+  params?: Record<string, string>;
+}
+
+export interface Priority {
+  age: number;
+  fairShare: number;
+  qos: number;
+  deadlineUrgency: number;
+  capabilityFit: number;
+  backfillFit: number;
+  sizePenalty: number;
+  total: number;
+}
+
+export interface Session {
+  id: string;
+  accountId: string;
+  jobId: string;
+  attemptId: string;
+  gpu: string;
+  state: string;
+  leaseExpiresAt: string;
+  createdAt: string;
+  startedAt?: string;
+  region?: string;
+}
+
+export interface Job {
+  id: string;
+  projectId: string;
+  templateId: string;
+  displayName: string;
+  submittedBy: string;
+  state: string;
+  stateKey: string;
+  stateMessage: string;
+  createdAt: string;
+  stateChangedAt: string;
+  queueEnteredAt: string;
+  completedAt?: string;
+  inputs: { artifactId: string; name?: string; sizeBytes?: number }[];
+  execution: {
+    command: string;
+    smokeTestCommand?: string;
+    smokeTestSeconds: number;
+    maxRuntimeMinutes: number;
+    checkpointIntervalMinutes: number;
+    outputDirectory?: string;
+  };
+  resource: {
+    gpuPreference: string[];
+    minVramGb: number;
+    allowFallback: boolean;
+    allowMigration: boolean;
+    allowPreemption: boolean;
+    maxWaitMinutes: number;
+  };
+  budget: { maxCredits: number; warningThreshold: number; autoStopAtLimit: boolean };
+  scheduling: { qos: string; deadline?: string };
+  estimate: CostEstimate;
+  candidateEstimates: CostEstimate[];
+  attempts: Attempt[];
+  transitions: Transition[];
+  claim: ClaimReport;
+  progress: number;
+  smokeProgress: number;
+  remainingMinutes: number;
+  holdCredits: number;
+  spentCredits: number;
+  requestedHold: number;
+  queuePosition: number;
+  priority?: Priority;
+  pendingReason?: ReasonView;
+  session?: Session;
+  wallet: Money;
+  nextAction: string;
+  checkpointAt?: string;
+}
+
+export interface QueueItem {
+  jobId: string;
+  projectId: string;
+  displayName: string;
+  submittedBy: string;
+  state: string;
+  stateKey: string;
+  stateMessage: string;
+  position: number;
+  qos: string;
+  deadline?: string;
+  candidates: string[];
+  priority: Priority;
+  pendingReason: ReasonView;
+  waitLowMinutes: number;
+  waitHighMinutes: number;
+  estimatedCredits: number;
+  holdCredits: number;
+  progress: number;
+  createdAt: string;
+  queueEnteredAt: string;
+  attempts: number;
+  maxRuntimeMinutes: number;
+  checkpointable: boolean;
+  preemptible: boolean;
+}
+
+export interface EventItem {
+  id: string;
+  type: string;
+  at: string;
+  jobId?: string;
+  projectId?: string;
+  message: string;
+  data?: Record<string, unknown>;
+}
+
+export interface Inventory {
+  stock: Record<string, number>;
+  accounts: {
+    id: string;
+    label: string;
+    region: string;
+    credits: number;
+    eligible: string[];
+    activeSessions: number;
+    lastProbeAt: string;
+  }[];
+  updatedAt: string;
+}
+
+export interface Overview {
+  project: Project;
+  wallet: Money;
+  wallets: Money[];
+  queue: QueueItem[];
+  active: Job[];
+  recent: Job[];
+  gpus: GpuSpec[];
+  inventory: Inventory;
+  stats: { total: number; active: number; byState: Record<string, number>; projects: number; events: number };
+  ledgerTail: LedgerEntry[];
+  tick: number;
+  stepSeconds: number;
+  usageTodayCredits: number;
+}
+
+export interface LedgerView {
+  wallet: Money;
+  entries: LedgerEntry[];
+  reconciled: boolean;
+  outstandingReserved: number;
+}
+
+export interface AdminView {
+  inventory: Inventory;
+  sessions: Session[];
+  stats: { total: number; active: number; events: number };
+  connected: boolean;
+}
+
+export class ApiError extends Error {
+  code: string;
+  action?: string;
+  field?: string;
+  status: number;
+
+  constructor(status: number, code: string, message: string, action?: string, field?: string) {
+    super(message);
+    this.status = status;
+    this.code = code;
+    this.action = action;
+    this.field = field;
+  }
+}
+
+async function request<T>(path: string, init?: RequestInit): Promise<T> {
+  const separator = path.includes("?") ? "&" : "?";
+  const response = await fetch(`${path}${separator}lang=${activeLang}`, {
+    ...init,
+    headers: {
+      "Content-Type": "application/json",
+      "Accept-Language": activeLang,
+      ...(init?.headers ?? {}),
+    },
+  });
+  const text = await response.text();
+  const payload = text ? JSON.parse(text) : null;
+  if (!response.ok) {
+    const error = payload?.error ?? {};
+    throw new ApiError(
+      response.status,
+      error.code ?? "internal",
+      error.message ?? response.statusText,
+      error.action,
+      error.field,
+    );
+  }
+  return payload as T;
+}
+
+export interface SubmitPayload {
+  projectId: string;
+  templateId: string;
+  displayName: string;
+  submittedBy: string;
+  inputArtifacts: { artifactId: string; name?: string }[];
+  resource: {
+    gpuPreference: string[];
+    minVramGb: number;
+    allowFallback: boolean;
+    allowMigration: boolean;
+    allowPreemption: boolean;
+    maxWaitMinutes: number;
+  };
+  execution: {
+    command: string;
+    smokeTestSeconds: number;
+    maxRuntimeMinutes: number;
+    checkpointIntervalMinutes: number;
+    outputDirectory: string;
+  };
+  budget: { maxCredits: number; warningThreshold: number; autoStopAtLimit: boolean };
+  scheduling: { qos: string; deadline?: string };
+}
+
+export type ActionName =
+  | "cancel"
+  | "retry"
+  | "expand-gpu"
+  | "enable-fallback"
+  | "enable-migration"
+  | "checkpoint"
+  | "preempt";
+
+export const api = {
+  overview(projectId: string) {
+    return request<Overview>(`/v1/overview?project_id=${encodeURIComponent(projectId)}`);
+  },
+  projects() {
+    return request<{ projects: Project[] }>("/v1/projects");
+  },
+  templates() {
+    return request<{ templates: Template[] }>("/v1/templates");
+  },
+  gpus() {
+    return request<{ gpus: GpuSpec[] }>("/v1/gpus");
+  },
+  queue() {
+    return request<{ queue: QueueItem[] }>("/v1/queue");
+  },
+  jobs(projectId?: string) {
+    const query = projectId ? `?project_id=${encodeURIComponent(projectId)}` : "";
+    return request<{ jobs: Job[] }>(`/v1/jobs${query}`);
+  },
+  job(id: string) {
+    return request<Job>(`/v1/jobs/${encodeURIComponent(id)}`);
+  },
+  quote(payload: SubmitPayload) {
+    return request<Quote>("/v1/quotes", { method: "POST", body: JSON.stringify(payload) });
+  },
+  submit(payload: SubmitPayload) {
+    return request<Job>("/v1/jobs", { method: "POST", body: JSON.stringify(payload) });
+  },
+  act(id: string, action: ActionName, gpus?: string[]) {
+    return request<Job>(`/v1/jobs/${encodeURIComponent(id)}/actions/${action}`, {
+      method: "POST",
+      body: JSON.stringify({ gpus }),
+    });
+  },
+  ledger(projectId: string) {
+    return request<LedgerView>(`/v1/ledger?project_id=${encodeURIComponent(projectId)}`);
+  },
+  events(limit = 40) {
+    return request<{ events: EventItem[] }>(`/v1/events?limit=${limit}`);
+  },
+  admin() {
+    return request<AdminView>("/v1/admin/inventory");
+  },
+};
