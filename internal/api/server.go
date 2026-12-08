@@ -400,6 +400,10 @@ func spaHandler(root string) http.Handler {
 		if cleaned == "." {
 			cleaned = "index.html"
 		}
+		if cleaned == ".." || strings.HasPrefix(cleaned, "../") || strings.HasPrefix(cleaned, `..\`) {
+			http.NotFound(w, r)
+			return
+		}
 		if info, err := os.Stat(filepath.Join(root, cleaned)); err == nil && !info.IsDir() {
 			fileServer.ServeHTTP(w, r)
 			return

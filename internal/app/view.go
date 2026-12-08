@@ -307,9 +307,16 @@ func (s *Service) Overview(projectID string, locales ...i18n.Locale) (*Overview,
 		}
 	}
 	wallet, _ := s.ledger.Wallet(project.ID)
+	queue := s.queueLocked(now, locale)
+	projectQueue := make([]QueueItem, 0, len(queue))
+	for _, item := range queue {
+		if item.ProjectID == project.ID {
+			projectQueue = append(projectQueue, item)
+		}
+	}
 	return &Overview{
 		Project: project, Wallet: wallet, Wallets: s.ledger.Wallets(),
-		Queue: s.queueLocked(now, locale), Active: active, Recent: recent,
+		Queue: projectQueue, Active: active, Recent: recent,
 		GPUs: s.gpusLocked(locale), Stats: s.repo.Stats(),
 		LedgerTail: s.localizeEntries(s.ledger.Entries(project.ID, 6), locale),
 		Tick:       s.ticks, StepSeconds: s.step.Seconds(),

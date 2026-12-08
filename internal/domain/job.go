@@ -165,6 +165,7 @@ func (j *Job) Clone() *Job {
 		clone.Attempts[i] = &copied
 	}
 	clone.Transitions = append([]Transition(nil), j.Transitions...)
+	clone.Estimate.Assumptions = append([]i18n.Text(nil), j.Estimate.Assumptions...)
 	clone.Claim.Rejections = append([]Rejection(nil), j.Claim.Rejections...)
 	clone.Claim.CandidateGPUs = append([]GPUModel(nil), j.Claim.CandidateGPUs...)
 	if j.Claim.NextRetryAt != nil {

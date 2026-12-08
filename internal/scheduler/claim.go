@@ -148,6 +148,9 @@ func (e *Engine) ReleaseSession(ctx context.Context, session *domain.Session) er
 	})
 }
 
+// Backoff applies the engine's jitter source to the retry schedule.
+func (e *Engine) Backoff(step int) time.Duration { return Backoff(step, e.rng) }
+
 // Backoff returns the adaptive retry delay from the design document:
 // 0, 15 s, 30 s, 60 s, 120 s, then 120 s with +/-20% jitter.
 func Backoff(step int, rng *rand.Rand) time.Duration {

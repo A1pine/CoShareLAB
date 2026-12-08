@@ -364,7 +364,7 @@ func (s *Service) settleLeases(ctx context.Context, now time.Time, report *TickR
 			attempt.ExitReason = domain.ReasonLeaseExpired
 		}
 		job.Claim.BackoffStep++
-		job.Claim.NextRetryAt = timePtr(now.Add(scheduler.Backoff(job.Claim.BackoffStep, nil)))
+		job.Claim.NextRetryAt = timePtr(now.Add(s.engine.Backoff(job.Claim.BackoffStep)))
 		job.Claim.LastReasonCode = domain.ReasonLeaseExpired
 		if err := job.ApplyTransition(domain.TransitionInput{
 			To: domain.StateQueued, ReasonCode: domain.ReasonLeaseExpired, Actor: s.actor, At: now,
@@ -395,7 +395,7 @@ func (s *Service) handleConfirmFailure(ctx context.Context, job *domain.Job, ses
 		reason = domain.ReasonLeaseExpired
 	}
 	job.Claim.BackoffStep++
-	job.Claim.NextRetryAt = timePtr(now.Add(scheduler.Backoff(job.Claim.BackoffStep, nil)))
+	job.Claim.NextRetryAt = timePtr(now.Add(s.engine.Backoff(job.Claim.BackoffStep)))
 	job.Claim.LastReasonCode = reason
 	if applyErr := job.ApplyTransition(domain.TransitionInput{
 		To: domain.StateQueued, ReasonCode: reason, Actor: s.actor, At: now,
@@ -695,7 +695,11 @@ func (s *Service) claimQueued(ctx context.Context, now time.Time, report *TickRe
 		case result.OK():
 			template, _ := s.catalog.Template(job.TemplateID)
 			if spec, ok := s.catalog.GPU(result.Attempt.GPU); ok {
-				result.Attempt.PlannedMinutes = template.BaseMinutes * spec.SpeedFactor
+				planned := template.BaseMinutes * spec.SpeedFactor
+				if max := float64(job.Execution.MaxRuntimeMinutes); max > 0 && planned > max {
+					planned = max
+				}
+				result.Attempt.PlannedMinutes = planned
 			}
 			job.Attempts = append(job.Attempts, result.Attempt)
 			job.Claim = domain.ClaimReport{CandidateGPUs: result.Candidates}
@@ -739,7 +743,7 @@ func (s *Service) claimQueued(ctx context.Context, now time.Time, report *TickRe
 			job.Claim.Attempts++
 			job.Claim.Rejections = appendCapped(job.Claim.Rejections, result.Rejections, 20)
 			job.Claim.BackoffStep++
-			job.Claim.NextRetryAt = timePtr(now.Add(scheduler.Backoff(job.Claim.BackoffStep, nil)))
+			job.Claim.NextRetryAt = timePtr(now.Add(s.engine.Backoff(job.Claim.BackoffStep)))
 			job.Claim.LastReasonCode = reasonForClass(result.Class)
 			job.Claim.LastMessage = result.Error.Error()
 			job.Claim.LastAction = scheduler.Explain(job.Claim.LastReasonCode).ActionKey()
