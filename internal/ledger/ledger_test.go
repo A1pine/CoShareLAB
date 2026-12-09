@@ -166,3 +166,48 @@ func TestEntriesFilterAndLimit(t *testing.T) {
 		t.Fatalf("wallets = %+v", got)
 	}
 }
+
+func TestAdjustCreditsAddsAndWithdrawsAvailable(t *testing.T) {
+	svc := ledger.New()
+	_, _ = svc.Grant("proj_1", 20, "seed", t0)
+	if _, err := svc.Adjust("proj_1", 10, "ledger.adjust.add", t0); err != nil {
+		t.Fatalf("add: %v", err)
+	}
+	if _, err := svc.Adjust("proj_1", -5, "ledger.adjust.remove", t0); err != nil {
+		t.Fatalf("withdraw: %v", err)
+	}
+	wallet, _ := svc.Wallet("proj_1")
+	if wallet.Granted != 25 || wallet.Available != 25 {
+		t.Fatalf("wallet = %+v", wallet)
+	}
+	entries := svc.Entries("proj_1", 0)
+	if entries[0].Kind != ledger.KindDebit || entries[0].Amount != 5 {
+		t.Fatalf("debit entry = %+v", entries[0])
+	}
+	if err := svc.Reconcile(); err != nil {
+		t.Fatalf("reconcile: %v", err)
+	}
+}
+
+func TestAdjustCannotClawBackReservedOrSpend(t *testing.T) {
+	svc := ledger.New()
+	_, _ = svc.Grant("proj_1", 10, "seed", t0)
+	_, _ = svc.Hold("proj_1", "job_1", 8, "", t0)
+	_, _ = svc.Capture("proj_1", "job_1", 4, "", t0)
+	if _, err := svc.Adjust("proj_1", -7, "", t0); !errors.Is(err, ledger.ErrInsufficientCredits) {
+		t.Fatalf("err = %v", err)
+	}
+	if _, err := svc.Adjust("proj_1", -2, "", t0); err != nil {
+		t.Fatalf("withdraw available: %v", err)
+	}
+	wallet, _ := svc.Wallet("proj_1")
+	if wallet.Available != 0 || wallet.Reserved != 4 || wallet.Spent != 4 || wallet.Granted != 8 {
+		t.Fatalf("wallet = %+v", wallet)
+	}
+	if err := svc.Reconcile(); err != nil {
+		t.Fatalf("reconcile: %v", err)
+	}
+	if _, err := svc.Adjust("proj_1", 0, "", t0); !errors.Is(err, ledger.ErrInvalidAmount) {
+		t.Fatalf("zero = %v", err)
+	}
+}

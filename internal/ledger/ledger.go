@@ -19,6 +19,7 @@ type Kind string
 
 const (
 	KindGrant   Kind = "GRANT"   // platform or admin adds credits
+	KindDebit   Kind = "DEBIT"   // admin withdraws unallocated credits
 	KindHold    Kind = "HOLD"    // submission reserves budget
 	KindRelease Kind = "RELEASE" // unused hold returns to available
 	KindCapture Kind = "CAPTURE" // hold converts into spend
@@ -83,6 +84,30 @@ func (s *Service) Grant(projectID string, amount float64, note string, at time.T
 	wallet.Granted = round3(wallet.Granted + amount)
 	wallet.Available = round3(wallet.Available + amount)
 	return s.appendLocked(wallet, "", KindGrant, amount, note, at), nil
+}
+
+// Adjust adds or removes unallocated credits. Positive amounts are grants;
+// negative amounts withdraw available credits without touching reserved/spend.
+func (s *Service) Adjust(projectID string, delta float64, note string, at time.Time) (Entry, error) {
+	if delta == 0 || math.IsNaN(delta) || math.IsInf(delta, 0) {
+		return Entry{}, ErrInvalidAmount
+	}
+	if delta > 0 {
+		return s.Grant(projectID, delta, note, at)
+	}
+	amount := round3(-delta)
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	wallet, ok := s.wallets[projectID]
+	if !ok {
+		return Entry{}, ErrUnknownWallet
+	}
+	if wallet.Available+1e-9 < amount {
+		return Entry{}, ErrInsufficientCredits
+	}
+	wallet.Available = round3(wallet.Available - amount)
+	wallet.Granted = round3(wallet.Granted - amount)
+	return s.appendLocked(wallet, "", KindDebit, amount, note, at), nil
 }
 
 // Hold moves available credits into reserved for a job. It fails rather than
@@ -244,6 +269,9 @@ func (s *Service) Reconcile() error {
 			case KindGrant:
 				replay.Granted += entry.Amount
 				replay.Available += entry.Amount
+			case KindDebit:
+				replay.Granted -= entry.Amount
+				replay.Available -= entry.Amount
 			case KindHold:
 				replay.Available -= entry.Amount
 				replay.Reserved += entry.Amount
