@@ -18,9 +18,19 @@ type Member struct {
 	Role   Role   `json:"role"`
 }
 
+// Visibility controls who can discover and use a project.
+type Visibility string
+
+const (
+	VisibilityPrivate Visibility = "private"
+	VisibilityPublic  Visibility = "public"
+)
+
 // Project is the boundary for credits, data, concurrency and permissions.
 type Project struct {
 	ID               string     `json:"id"`
+	Description      string     `json:"description,omitempty"`
+	Visibility       Visibility `json:"visibility"`
 	TenantID         string     `json:"tenantId"`
 	Name             string     `json:"name"`
 	OwnerID          string     `json:"ownerId"`

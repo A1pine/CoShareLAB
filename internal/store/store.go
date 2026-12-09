@@ -34,6 +34,9 @@ type Repository interface {
 	CreateProject(project *domain.Project) error
 	Project(id string) (*domain.Project, bool)
 	Projects() []*domain.Project
+	UpdateProject(id string, mutate func(*domain.Project) error) error
+	DeleteProject(id string) error
+	DeleteJobsByProject(projectID string) error
 
 	SaveJob(job *domain.Job) error
 	Job(id string) (*domain.Job, bool)
@@ -128,6 +131,45 @@ func (m *Memory) Projects() []*domain.Project {
 		return out[i].CreatedAt.Before(out[j].CreatedAt)
 	})
 	return out
+}
+
+// UpdateProject applies mutate to a private copy and only commits on success.
+func (m *Memory) UpdateProject(id string, mutate func(*domain.Project) error) error {
+	if mutate == nil {
+		return fmt.Errorf("store: mutate func is required")
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	project, ok := m.projects[id]
+	if !ok {
+		return ErrNotFound
+	}
+	working := project.Clone()
+	if err := mutate(working); err != nil {
+		return err
+	}
+	m.projects[id] = working
+	return nil
+}
+
+// DeleteProject removes a project. Ledger entries remain for audit.
+func (m *Memory) DeleteProject(id string) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	delete(m.projects, id)
+	return nil
+}
+
+// DeleteJobsByProject removes the jobs that belong to a deleted project.
+func (m *Memory) DeleteJobsByProject(projectID string) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	for id, job := range m.jobs {
+		if job.ProjectID == projectID {
+			delete(m.jobs, id)
+		}
+	}
+	return nil
 }
 
 // SaveJob implements Repository as an upsert.
