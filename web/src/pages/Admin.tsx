@@ -603,6 +603,7 @@ function ColabPanel() {
   const [manualLink, setManualLink] = useState("");
   const [manualDone, setManualDone] = useState(false);
   const [cliDone, setCliDone] = useState(false);
+  const [smokeResult, setSmokeResult] = useState<import("../api").ColabSmokeResult | null>(null);
   const [copied, setCopied] = useState<string | null>(null);
   const [confirmDisconnect, setConfirmDisconnect] = useState<string | null>(null);
 
@@ -646,6 +647,13 @@ function ColabPanel() {
     setCopied(key);
     window.setTimeout(() => setCopied(null), 1600);
   };
+
+  const runSmoke = () =>
+    run("smoke", async () => {
+      const result = await api.adminColabSmoke("T4");
+      setSmokeResult(result);
+      cliState.reload();
+    });
 
   const connectCLI = () =>
     run("cli-connect", async () => {
@@ -825,6 +833,43 @@ COLAB_OAUTH_REDIRECT_URL=${redirectUrl}`}</pre>
                   <Button size="sm" variant="primary" onClick={connectCLI} loading={busy === "cli-connect"}>
                     {busy === "cli-connect" ? t("admin.colab.cliConnecting") : t("admin.colab.cliConnect")}
                   </Button>
+                )}
+              </div>
+
+              <div className="smoke">
+                <h4 className="colab-auth__heading">{t("admin.colab.smokeTitle")}</h4>
+                <p className="panel__aside">{t("admin.colab.smokeHint")}</p>
+                {cliState.data.authenticated ? (
+                  <Button size="sm" onClick={runSmoke} loading={busy === "smoke"}>
+                    {busy === "smoke" ? t("admin.colab.smokeRunning") : t("admin.colab.smokeRun")}
+                  </Button>
+                ) : (
+                  <p className="panel__aside">{t("admin.colab.smokeNeedsAuth")}</p>
+                )}
+
+                {smokeResult && (
+                  <div className="smoke-result">
+                    <div className="row-actions">
+                      <Chip tone={smokeResult.success ? "live" : "bad"} dot>
+                        {smokeResult.success ? t("admin.colab.smokeSuccess") : t("admin.colab.smokeFailed")}
+                      </Chip>
+                      <span className="mono">{smokeResult.gpu}</span>
+                      <span className="mono">{smokeResult.durationSeconds.toFixed(1)}s</span>
+                    </div>
+                    {smokeResult.result && (
+                      <dl className="definition definition--tight">
+                        <div><dt>{t("admin.colab.smokeGPU")}</dt><dd>{String(smokeResult.result.gpu ?? "—")}</dd></div>
+                        <div><dt>{t("admin.colab.smokeAccuracy")}</dt><dd>{String(smokeResult.result.test_accuracy ?? "—")}</dd></div>
+                        <div><dt>{t("admin.colab.smokeLoss")}</dt><dd>{String(smokeResult.result.train_loss ?? "—")}</dd></div>
+                        <div><dt>{t("admin.colab.smokeSeconds")}</dt><dd>{String(smokeResult.result.seconds ?? "—")}</dd></div>
+                      </dl>
+                    )}
+                    {smokeResult.error && <p className="panel__aside">{smokeResult.error}</p>}
+                    <details className="disclosure">
+                      <summary>{t("admin.colab.smokeOutput")}</summary>
+                      <pre className="cli-output">{smokeResult.output}</pre>
+                    </details>
+                  </div>
                 )}
               </div>
             </>

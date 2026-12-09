@@ -413,6 +413,17 @@ export interface ColabCLIStatus {
   checkedAt: string;
 }
 
+export interface ColabSmokeResult {
+  success: boolean;
+  gpu: string;
+  output: string;
+  result?: Record<string, unknown>;
+  durationSeconds: number;
+  usageBefore?: string;
+  usageAfter?: string;
+  error?: string;
+}
+
 export interface ColabAccount {
   id: string;
   email: string;
@@ -606,6 +617,12 @@ export const api = {
     return request<ColabAccount>("/v1/admin/colab/dev-connect", {
       method: "POST",
       body: JSON.stringify(payload),
+    });
+  },
+  adminColabSmoke(gpu = "T4") {
+    return request<ColabSmokeResult>("/v1/admin/colab/smoke", {
+      method: "POST",
+      body: JSON.stringify({ gpu }),
     });
   },
   adminColabCLI() {
