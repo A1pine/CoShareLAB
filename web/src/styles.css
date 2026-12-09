@@ -2898,3 +2898,108 @@ p {
     grid-column: 1 / -1;
   }
 }
+
+/* ---- account dialog ------------------------------------------------------ */
+
+.account__actions {
+  display: flex;
+  gap: 8px;
+  margin-top: 3px;
+}
+
+.account__link {
+  border: 0;
+  background: transparent;
+  padding: 0;
+  font-size: 9.5px;
+  color: var(--ink-3);
+  cursor: pointer;
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+}
+
+.account__link:hover {
+  color: var(--copper);
+}
+
+.account__actions .account__logout {
+  margin-top: 0;
+}
+
+.dialog-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 100;
+  background: rgba(23, 21, 15, 0.42);
+  backdrop-filter: blur(2px);
+  display: grid;
+  place-items: center;
+  padding: 20px;
+  animation: fade-in 160ms var(--ease);
+}
+
+.dialog {
+  width: min(460px, 100%);
+  max-height: 90vh;
+  overflow-y: auto;
+  background: var(--paper);
+  border: 1px solid var(--line-strong);
+  border-radius: var(--radius-lg);
+  padding: 24px;
+  box-shadow: 0 30px 80px -30px rgba(23, 21, 15, 0.6);
+}
+
+.dialog__head {
+  display: flex;
+  justify-content: space-between;
+  align-items: flex-start;
+  gap: 12px;
+  margin-bottom: 18px;
+}
+
+.dialog__head h2 {
+  font-size: 24px;
+  margin: 2px 0 4px;
+}
+
+.dialog__close {
+  border: 0;
+  background: transparent;
+  font-size: 22px;
+  line-height: 1;
+  color: var(--ink-3);
+  cursor: pointer;
+  padding: 2px 6px;
+}
+
+.dialog__close:hover {
+  color: var(--ink);
+}
+
+.dialog__form {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.dialog__actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+  border-top: 1px solid var(--line);
+  padding-top: 14px;
+  margin-top: 4px;
+}
+
+.password-success {
+  padding: 14px;
+  border-left: 3px solid var(--green);
+  background: var(--green-soft);
+  font-size: 12px;
+  border-radius: 0 8px 8px 0;
+}
+
+@keyframes fade-in {
+  from { opacity: 0; }
+  to { opacity: 1; }
+}

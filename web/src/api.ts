@@ -535,6 +535,12 @@ export const api = {
       body: JSON.stringify(payload),
     });
   },
+  changePassword(currentPassword: string, newPassword: string) {
+    return request<{ token: string }>("/v1/auth/change-credential", {
+      method: "POST",
+      body: JSON.stringify({ currentPassword, newPassword }),
+    });
+  },
   logout() {
     return request<null>("/v1/auth/logout", { method: "POST" });
   },

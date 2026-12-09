@@ -24,6 +24,7 @@ interface AuthContextValue {
   ready: boolean;
   login: (username: string, password: string) => Promise<void>;
   register: (payload: RegisterPayload) => Promise<void>;
+  changePassword: (current: string, next: string) => Promise<void>;
   logout: () => Promise<void>;
 }
 
@@ -111,6 +112,12 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     adopt(response.token, response.user);
   }, [adopt]);
 
+  const changePassword = useCallback(async (current: string, next: string) => {
+    if (!user) throw new Error("not signed in");
+    const response = await api.changePassword(current, next);
+    adopt(response.token, user);
+  }, [adopt, user]);
+
   const logout = useCallback(async () => {
     try {
       await api.logout();
@@ -121,8 +128,8 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   }, [clear]);
 
   const value = useMemo(
-    () => ({ user, ready, login, register, logout }),
-    [user, ready, login, register, logout],
+    () => ({ user, ready, login, register, changePassword, logout }),
+    [user, ready, login, register, changePassword, logout],
   );
   return <AuthContext.Provider value={value}>{children}</AuthContext.Provider>;
 }

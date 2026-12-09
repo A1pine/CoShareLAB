@@ -1,7 +1,7 @@
-import { useEffect, useMemo, useState } from "react";
-import { api, type Project, type User } from "./api";
+import { useEffect, useMemo, useState, type FormEvent } from "react";
+import { ApiError, api, type Project, type User } from "./api";
 import { useAuth } from "./auth";
-import { Chip, LoadingState } from "./components";
+import { Button, Chip, LoadingState } from "./components";
 import { formatClock } from "./format";
 import { usePolling } from "./hooks";
 import { useI18n } from "./i18n";
@@ -52,6 +52,7 @@ function Console({ user }: { user: User }) {
   const projectsState = usePolling(api.projects, [lang, user.username], 15000);
   const projects = projectsState.data?.projects ?? [];
   const [projectId, setProjectId] = useState(() => localStorage.getItem(PROJECT_KEY) ?? "");
+  const [passwordOpen, setPasswordOpen] = useState(false);
 
   useEffect(() => {
     if ((!projectId || !projects.some((project) => project.id === projectId)) && projects.length > 0) {
@@ -179,9 +180,14 @@ function Console({ user }: { user: User }) {
               <span className="account__meta">
                 @{user.username} · {t(`role.${user.role}`)}
               </span>
-              <button type="button" className="account__logout" onClick={() => void logout()}>
-                {t("header.signOut")}
-              </button>
+              <div className="account__actions">
+                <button type="button" className="account__link" onClick={() => setPasswordOpen(true)}>
+                  {t("header.changePassword")}
+                </button>
+                <button type="button" className="account__logout" onClick={() => void logout()}>
+                  {t("header.signOut")}
+                </button>
+              </div>
             </div>
             <div className="lang" role="group" aria-label={t("header.lang")}>
               <button
@@ -211,6 +217,115 @@ function Console({ user }: { user: User }) {
             page
           )}
         </main>
+      </div>
+      {passwordOpen && <PasswordDialog onClose={() => setPasswordOpen(false)} />}
+    </div>
+  );
+}
+
+function PasswordDialog({ onClose }: { onClose: () => void }) {
+  const { t } = useI18n();
+  const { changePassword } = useAuth();
+  const [current, setCurrent] = useState("");
+  const [next, setNext] = useState("");
+  const [confirm, setConfirm] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [done, setDone] = useState(false);
+  const [error, setError] = useState<{ message: string; action?: string } | null>(null);
+
+  useEffect(() => {
+    const onKey = (event: KeyboardEvent) => {
+      if (event.key === "Escape") onClose();
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [onClose]);
+
+  const submit = async (event: FormEvent) => {
+    event.preventDefault();
+    if (!current || !next) {
+      setError({ message: t("password.required") });
+      return;
+    }
+    if (next.length < 8) {
+      setError({ message: t("password.weak") });
+      return;
+    }
+    if (next !== confirm) {
+      setError({ message: t("password.mismatch") });
+      return;
+    }
+    setBusy(true);
+    setError(null);
+    try {
+      await changePassword(current, next);
+      setDone(true);
+      setCurrent("");
+      setNext("");
+      setConfirm("");
+    } catch (cause) {
+      if (cause instanceof ApiError) {
+        setError({ message: cause.message, action: cause.action });
+      } else {
+        setError({ message: cause instanceof Error ? cause.message : String(cause) });
+      }
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <div className="dialog-backdrop" onMouseDown={(event) => event.target === event.currentTarget && onClose()}>
+      <div className="dialog" role="dialog" aria-modal="true" aria-labelledby="password-dialog-title">
+        <header className="dialog__head">
+          <div>
+            <p className="page-head__kicker">{t("role.member")}</p>
+            <h2 id="change-password-dialog-title">{t("password.title")}</h2>
+            <p className="panel__subtitle">{t("password.subtitle")}</p>
+          </div>
+          <button type="button" className="dialog__close" onClick={onClose} aria-label={t("password.cancel")}>
+            ×
+          </button>
+        </header>
+
+        {done ? (
+          <>
+            <p className="password-success" role="status">{t("password.success")}</p>
+            <div className="dialog__actions">
+              <Button variant="primary" onClick={onClose}>{t("password.close")}</Button>
+            </div>
+          </>
+        ) : (
+          <form className="dialog__form" onSubmit={submit}>
+            <label className="field">
+              <span className="field__label">{t("password.current")}</span>
+              <input className="input" type="password" autoFocus autoComplete="current-password"
+                value={current} onChange={(event) => setCurrent(event.target.value)} />
+            </label>
+            <label className="field">
+              <span className="field__label">{t("password.new")}</span>
+              <input className="input" type="password" autoComplete="new-password"
+                value={next} onChange={(event) => setNext(event.target.value)} />
+            </label>
+            <label className="field">
+              <span className="field__label">{t("password.confirm")}</span>
+              <input className="input" type="password" autoComplete="new-password"
+                value={confirm} onChange={(event) => setConfirm(event.target.value)} />
+            </label>
+            {error && (
+              <div className="inline-error" role="alert">
+                <strong>{error.message}</strong>
+                {error.action && <p>{error.action}</p>}
+              </div>
+            )}
+            <div className="dialog__actions">
+              <Button onClick={onClose}>{t("password.cancel")}</Button>
+              <Button type="submit" variant="primary" loading={busy}>
+                {busy ? t("password.saving") : t("password.save")}
+              </Button>
+            </div>
+          </form>
+        )}
       </div>
     </div>
   );
