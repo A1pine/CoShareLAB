@@ -21,6 +21,7 @@ import (
 	"github.com/cosharelab/cosharelab/internal/auth"
 	"github.com/cosharelab/cosharelab/internal/domain"
 	"github.com/cosharelab/cosharelab/internal/i18n"
+	"github.com/cosharelab/cosharelab/internal/ledger"
 )
 
 // Config wires the HTTP server.
@@ -78,6 +79,8 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("POST /v1/projects", s.handleCreateProject)
 	s.mux.HandleFunc("PATCH /v1/projects/{id}", s.handleUpdateProject)
 	s.mux.HandleFunc("DELETE /v1/projects/{id}", s.handleDeleteProject)
+	s.mux.HandleFunc("POST /v1/projects/{id}/members", s.handleAddProjectMember)
+	s.mux.HandleFunc("DELETE /v1/projects/{id}/members/{username}", s.handleRemoveProjectMember)
 	s.mux.HandleFunc("GET /v1/templates", s.handleTemplates)
 	s.mux.HandleFunc("GET /v1/gpus", s.handleGPUs)
 	s.mux.HandleFunc("GET /v1/queue", s.handleQueue)
@@ -100,6 +103,8 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("GET /v1/admin/invites", s.handleAdminInvites)
 	s.mux.HandleFunc("POST /v1/admin/invites", s.handleAdminCreateInvite)
 	s.mux.HandleFunc("POST /v1/admin/invites/{id}/revoke", s.handleAdminRevokeInvite)
+	s.mux.HandleFunc("GET /v1/admin/credits", s.handleAdminCredits)
+	s.mux.HandleFunc("POST /v1/admin/users/{username}/credits", s.handleAdminAdjustCredits)
 
 	if s.static != "" {
 		if info, err := os.Stat(s.static); err == nil && info.IsDir() {
@@ -384,6 +389,50 @@ func (s *Server) handleDeleteProject(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	w.WriteHeader(http.StatusNoContent)
+}
+
+func (s *Server) handleAddProjectMember(w http.ResponseWriter, r *http.Request) {
+	user, _ := currentUser(r)
+	var request struct {
+		Username string `json:"username"`
+	}
+	if err := decodeJSON(r, &request); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid_json",
+			s.svc.Translate(localeOf(r), "error.invalid_json.message", nil), "")
+		return
+	}
+	if s.auth == nil {
+		writeError(w, http.StatusInternalServerError, "internal", "authentication is not configured", "")
+		return
+	}
+	target, ok := s.auth.UserByUsername(request.Username)
+	if !ok {
+		writeError(w, http.StatusNotFound, "not_found",
+			s.svc.Translate(localeOf(r), "error.not_found.message", nil), "")
+		return
+	}
+	if target.Disabled {
+		writeError(w, http.StatusBadRequest, "user_disabled",
+			s.svc.Translate(localeOf(r), "error.user_disabled.message", nil), "")
+		return
+	}
+	project, err := s.svc.AddProjectMember(r.PathValue("id"), user.Username,
+		target.Username, target.DisplayName)
+	if err != nil {
+		s.writeError(w, r, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, project)
+}
+
+func (s *Server) handleRemoveProjectMember(w http.ResponseWriter, r *http.Request) {
+	user, _ := currentUser(r)
+	project, err := s.svc.RemoveProjectMember(r.PathValue("id"), user.Username, r.PathValue("username"))
+	if err != nil {
+		s.writeError(w, r, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, project)
 }
 
 func (s *Server) handleTemplates(w http.ResponseWriter, r *http.Request) {
@@ -732,6 +781,99 @@ func (s *Server) handleAdminRevokeInvite(w http.ResponseWriter, r *http.Request)
 	w.WriteHeader(http.StatusNoContent)
 }
 
+// ---- admin: credits ------------------------------------------------------
+
+func (s *Server) handleAdminCredits(w http.ResponseWriter, r *http.Request) {
+	if _, ok := s.requireAdmin(w, r); !ok || s.auth == nil {
+		return
+	}
+	type userCredits struct {
+		Username    string        `json:"username"`
+		DisplayName string        `json:"displayName"`
+		Role        auth.Role     `json:"role"`
+		ProjectID   string        `json:"projectId"`
+		Wallet      ledger.Wallet `json:"wallet"`
+	}
+	totals := ledger.Wallet{ProjectID: "system"}
+	wallets := s.svc.Wallets()
+	for _, wallet := range wallets {
+		totals.Granted += wallet.Granted
+		totals.Available += wallet.Available
+		totals.Reserved += wallet.Reserved
+		totals.Spent += wallet.Spent
+	}
+	users := s.auth.ListUsers()
+	rows := make([]userCredits, 0, len(users))
+	for _, user := range users {
+		projectID := "proj_" + user.Username
+		name := strings.TrimSpace(user.DisplayName)
+		if name == "" {
+			name = user.Username
+		}
+		if err := s.svc.EnsureWorkspace(projectID, name+" Workspace", user.Username, name); err != nil {
+			s.logger.Error("ensure wallet workspace", "user", user.Username, "error", err)
+			continue
+		}
+		wallet, _ := s.svc.Wallet(projectID)
+		rows = append(rows, userCredits{
+			Username: user.Username, DisplayName: user.DisplayName, Role: user.Role,
+			ProjectID: projectID, Wallet: wallet,
+		})
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"totals":    totals,
+		"users":     rows,
+		"projects":  len(wallets),
+		"generated": time.Now(),
+	})
+}
+
+func (s *Server) handleAdminAdjustCredits(w http.ResponseWriter, r *http.Request) {
+	if _, ok := s.requireAdmin(w, r); !ok || s.auth == nil {
+		return
+	}
+	var request struct {
+		Delta float64 `json:"delta"`
+	}
+	if err := decodeJSON(r, &request); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid_json",
+			s.svc.Translate(localeOf(r), "error.invalid_json.message", nil), "")
+		return
+	}
+	if request.Delta == 0 || request.Delta > 10000 || request.Delta < -10000 {
+		writeError(w, http.StatusBadRequest, "credit_delta_invalid",
+			s.svc.Translate(localeOf(r), "error.credit_delta_invalid.message", nil), "")
+		return
+	}
+	target, ok := s.auth.UserByUsername(r.PathValue("username"))
+	if !ok {
+		writeError(w, http.StatusNotFound, "not_found",
+			s.svc.Translate(localeOf(r), "error.not_found.message", nil), "")
+		return
+	}
+	projectID := "proj_" + target.Username
+	name := strings.TrimSpace(target.DisplayName)
+	if name == "" {
+		name = target.Username
+	}
+	if err := s.svc.EnsureWorkspace(projectID, name+" Workspace", target.Username, name); err != nil {
+		s.writeError(w, r, err)
+		return
+	}
+	noteKey := "ledger.adjust.add"
+	if request.Delta < 0 {
+		noteKey = "ledger.adjust.remove"
+	}
+	wallet, err := s.svc.AdjustCredits(projectID, request.Delta, noteKey)
+	if err != nil {
+		s.writeError(w, r, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"user": target, "projectId": projectID, "wallet": wallet,
+	})
+}
+
 // ---- event stream --------------------------------------------------------
 
 // handleEventStream streams control-plane events as Server-Sent Events. The
@@ -882,6 +1024,9 @@ func (s *Server) writeError(w http.ResponseWriter, r *http.Request, err error) {
 	case errors.Is(err, app.ErrProjectBusy):
 		writeError(w, http.StatusConflict, "project_busy",
 			s.svc.Translate(locale, "error.project_busy.message", nil), "")
+	case errors.Is(err, app.ErrProjectNotPrivate):
+		writeError(w, http.StatusBadRequest, "project_not_private",
+			s.svc.Translate(locale, "error.project_not_private.message", nil), "")
 	case errors.Is(err, app.ErrNotFound):
 		writeError(w, http.StatusNotFound, "not_found", s.svc.Translate(locale, "error.not_found.message", nil), "")
 	default:

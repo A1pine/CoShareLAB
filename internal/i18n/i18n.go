@@ -334,6 +334,11 @@ func Default() *Bundle {
 		{"project_visibility_invalid", "项目可见性无效", "Invalid project visibility"},
 		{"project_forbidden", "只能修改自己的项目", "You can only modify your own projects"},
 		{"project_busy", "项目仍有排队或运行中的任务，无法删除", "The project still has queued or running jobs"},
+		{"project_not_private", "只有私有项目可以管理协作成员", "Only private projects support collaborators"},
+		{"member_invalid", "协作者用户名无效", "Invalid collaborator username"},
+		{"user_disabled", "该账号已停用", "That account is disabled"},
+		{"credit_delta_invalid", "积分调整必须非零，且绝对值不超过 10000", "Credit adjustments must be non-zero and within 10000"},
+		{"credit_insufficient", "可扣减积分不足；预留和已消费积分不能扣减", "Not enough available credits; reserved and spent credits cannot be clawed back"},
 	} {
 		add("error."+entry.code+".message", entry.zh, entry.en)
 	}
@@ -365,6 +370,11 @@ func Default() *Bundle {
 		{"project_visibility_invalid", "选择公开或私有", "Choose public or private"},
 		{"project_forbidden", "复制到你自己的项目，或联系项目所有者", "Fork it into your own project, or ask the owner"},
 		{"project_busy", "等待任务结束或取消任务后再删除", "Wait for jobs to finish or cancel them first"},
+		{"project_not_private", "将项目设为私有后再添加协作者", "Switch the project to private before adding collaborators"},
+		{"member_invalid", "输入已注册用户的用户名", "Enter the username of a registered user"},
+		{"user_disabled", "先启用该账号，或选择其他用户", "Enable the account first, or choose another user"},
+		{"credit_delta_invalid", "输入 1–10000 之间的非零数值", "Enter a non-zero value between 1 and 10000"},
+		{"credit_insufficient", "只能扣减可用积分", "Only available credits can be withdrawn"},
 	} {
 		add("error."+entry.code+".action", entry.zh, entry.en)
 	}
@@ -436,6 +446,8 @@ func Default() *Bundle {
 		{"ledger.release.balance", "外部额度不足，退回预留", "External balance exhausted; hold released"},
 		{"ledger.release.expired", "超过最长等待时间，退回预留", "Max wait exceeded; hold released"},
 		{"ledger.capture.run", "运行结算", "Runtime settlement"},
+		{"ledger.adjust.add", "管理员增加积分", "Admin credit grant"},
+		{"ledger.adjust.remove", "管理员扣减积分", "Admin credit withdrawal"},
 	} {
 		addPair(entry.key, NewText(entry.zh, entry.en))
 	}

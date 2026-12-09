@@ -847,3 +847,137 @@ func TestProjectVisibilityAndOwnerOnlyManagement(t *testing.T) {
 		t.Fatalf("owner delete = %d", code)
 	}
 }
+
+func TestPrivateProjectCollaborators(t *testing.T) {
+	server := newServer(t)
+	lin := env.tokens["lin"]
+	mei := env.tokens["mei"]
+
+	code, raw := postJSONAs(t, server.URL+"/v1/projects", lin,
+		map[string]any{"name": "Private collab", "visibility": "private"})
+	if code != 201 {
+		t.Fatalf("create = %d %s", code, raw)
+	}
+	var project domain.Project
+	_ = json.Unmarshal(raw, &project)
+
+	if code := getJSONAs(t, server.URL+"/v1/overview?project_id="+project.ID, mei, nil); code != 403 {
+		t.Fatalf("pre-member access = %d", code)
+	}
+	code, raw = postJSONAs(t, server.URL+"/v1/projects/"+project.ID+"/members", lin,
+		map[string]any{"username": "mei"})
+	if code != 200 {
+		t.Fatalf("add member = %d %s", code, raw)
+	}
+	var withMember domain.Project
+	_ = json.Unmarshal(raw, &withMember)
+	if len(withMember.Members) != 2 {
+		t.Fatalf("members = %+v", withMember.Members)
+	}
+	if code := getJSONAs(t, server.URL+"/v1/overview?project_id="+project.ID, mei, nil); code != 200 {
+		t.Fatalf("member access = %d", code)
+	}
+	var meiProjects struct {
+		Projects []domain.Project `json:"projects"`
+	}
+	getJSONAs(t, server.URL+"/v1/projects", mei, &meiProjects)
+	shared := false
+	for _, item := range meiProjects.Projects {
+		if item.ID == project.ID {
+			shared = true
+		}
+	}
+	if !shared {
+		t.Fatal("collaborator project missing from member's list")
+	}
+
+	if code, _ := postJSONAs(t, server.URL+"/v1/projects/"+project.ID+"/members", mei,
+		map[string]any{"username": "ren"}); code != 403 {
+		t.Fatalf("non-owner add = %d", code)
+	}
+	if code, _ := postJSONAs(t, server.URL+"/v1/projects/"+project.ID+"/members", lin,
+		map[string]any{"username": "missing"}); code != 404 {
+		t.Fatalf("unknown member = %d", code)
+	}
+	if code, _ := doJSON(t, http.MethodDelete,
+		server.URL+"/v1/projects/"+project.ID+"/members/mei", lin, nil, nil); code != 200 {
+		t.Fatalf("remove member = %d", code)
+	}
+	if code := getJSONAs(t, server.URL+"/v1/overview?project_id="+project.ID, mei, nil); code != 403 {
+		t.Fatalf("removed member access = %d", code)
+	}
+
+	code, raw = postJSONAs(t, server.URL+"/v1/projects", lin,
+		map[string]any{"name": "Public no collab", "visibility": "public"})
+	var public domain.Project
+	_ = json.Unmarshal(raw, &public)
+	if code, _ := postJSONAs(t, server.URL+"/v1/projects/"+public.ID+"/members", lin,
+		map[string]any{"username": "mei"}); code != 400 {
+		t.Fatalf("public collaborator = %d", code)
+	}
+}
+
+func TestAdminCreditTotalsAndUserAdjustments(t *testing.T) {
+	server := newServer(t)
+	admin := env.tokens["admin"]
+	lin := env.tokens["lin"]
+
+	if code := getJSONAs(t, server.URL+"/v1/admin/credits", lin, nil); code != 403 {
+		t.Fatalf("member credits = %d", code)
+	}
+	var view struct {
+		Totals ledger.Wallet `json:"totals"`
+		Users  []struct {
+			Username string        `json:"username"`
+			Wallet   ledger.Wallet `json:"wallet"`
+		} `json:"users"`
+		Projects int `json:"projects"`
+	}
+	if code := getJSONAs(t, server.URL+"/v1/admin/credits", admin, &view); code != 200 {
+		t.Fatalf("admin credits = %d", code)
+	}
+	if len(view.Users) != 4 || view.Totals.Granted < 400 {
+		t.Fatalf("credits = %+v", view)
+	}
+	var before float64
+	for _, user := range view.Users {
+		if user.Username == "lin" {
+			before = user.Wallet.Available
+		}
+	}
+	if before < 100 {
+		t.Fatalf("lin credits = %v", before)
+	}
+
+	code, raw := doJSON(t, http.MethodPost, server.URL+"/v1/admin/users/lin/credits", admin,
+		map[string]any{"delta": 50}, nil)
+	if code != 200 {
+		t.Fatalf("grant = %d %s", code, raw)
+	}
+	var adjusted struct {
+		Wallet ledger.Wallet `json:"wallet"`
+	}
+	_ = json.Unmarshal(raw, &adjusted)
+	if adjusted.Wallet.Available != before+50 {
+		t.Fatalf("after grant = %+v", adjusted.Wallet)
+	}
+
+	code, raw = doJSON(t, http.MethodPost, server.URL+"/v1/admin/users/lin/credits", admin,
+		map[string]any{"delta": -20}, nil)
+	if code != 200 {
+		t.Fatalf("withdraw = %d %s", code, raw)
+	}
+	_ = json.Unmarshal(raw, &adjusted)
+	if adjusted.Wallet.Available != before+30 {
+		t.Fatalf("after withdraw = %+v", adjusted.Wallet)
+	}
+
+	if code, _ := doJSON(t, http.MethodPost, server.URL+"/v1/admin/users/lin/credits", admin,
+		map[string]any{"delta": -10000}, nil); code != 400 {
+		t.Fatalf("overdraw = %d", code)
+	}
+	if code, _ := doJSON(t, http.MethodPost, server.URL+"/v1/admin/users/lin/credits", lin,
+		map[string]any{"delta": 100}, nil); code != 403 {
+		t.Fatalf("member adjust = %d", code)
+	}
+}
