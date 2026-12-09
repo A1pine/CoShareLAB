@@ -76,7 +76,7 @@ If port 8080 is taken, start the API with `-addr :8081` and the console with
 | Only admins can open the user directory | `api.requireAdmin` | `api/server_test.go` |
 | Invite codes are hashed, expiring and use-limited | `auth.CreateInvite` / `Register` | `auth/auth_test.go` |
 | Self-registration is closed when disabled | `auth.ErrRegistrationClosed` | `auth/auth_test.go` |
-| Public projects are visible to all; private only to members | `api.canAccessProject` | `api/server_test.go` |
+| Public projects are visible to all; private only to owner/members (admins included) | `api.canAccessProject` | `api/server_test.go` |
 | Only a project's owner can rename, re-scope or delete it | `app.UpdateUserProject` / `DeleteUserProject` | `app/project_test.go` |
 | Projects with queued or running jobs cannot be deleted | `app.DeleteUserProject` | `app/project_test.go` |
 
@@ -195,8 +195,8 @@ cd web && npx tsc --noEmit && npm run build
 - Object storage, NATS/Postgres, Prometheus and an external watchdog are ports, not deployments.
 - Off-peak scheduling windows, reservations, true dual-GPU migration and admin force-stop are not
   wired yet; the flags and event vocabulary exist so they can be added without schema changes.
-- Public projects are readable and usable by every signed-in user; private projects have no member
-  management UI yet, so they are owner-only in practice. Project deletion removes its jobs but keeps
+- Public projects are readable and usable by every signed-in user; private projects are owner-only
+  in practice (no member-management UI yet) and stay hidden from other users **and platform admins**. Project deletion removes its jobs but keeps
   ledger entries for audit.
 - Simulation advances 30 s of runtime per 900 ms tick; production would reconcile real clocks.
 

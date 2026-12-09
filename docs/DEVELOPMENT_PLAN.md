@@ -251,8 +251,9 @@ and three members — and no jobs.
 - **Sessions:** 32-byte bearer tokens, in-memory, 12-hour TTL; logout, disable, password reset and
   delete all revoke tokens.
 - **Authorization:** every `/v1` route except health and login requires a token. Members can only
-  see projects where they are listed; admins see every project. The SSE stream and event list are
-  filtered by project membership.
+  see projects where they are listed or that are public. Platform admins keep user and inventory
+  administration but are **not** exempt from private-project visibility. The SSE stream and event
+  list are filtered the same way.
 - **Admin API:** `GET/POST /v1/admin/users`, `PATCH/DELETE /v1/admin/users/{username}` and
   `POST /v1/admin/users/{username}/reset-password`. Creating an account provisions an empty
   workspace with 100 starting credits.
@@ -279,6 +280,6 @@ Every authenticated user can create and manage their own projects.
   queued or running jobs cannot be deleted; finished jobs are removed with the project while ledger
   entries remain for audit.
 - **Access control:** project reads, jobs, queue, wallet, ledger and events all honor public/private
-  visibility and membership in addition to the admin global view.
+  visibility and membership. Admin role does not bypass private-project visibility.
 - **Console:** create form, public/private badges, inline rename/description editor, one-click
   visibility toggle, guarded delete, and project switcher refresh after changes.
