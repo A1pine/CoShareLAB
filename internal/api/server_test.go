@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -13,12 +14,29 @@ import (
 
 	"github.com/cosharelab/cosharelab/internal/api"
 	"github.com/cosharelab/cosharelab/internal/app"
+	"github.com/cosharelab/cosharelab/internal/auth"
 	"github.com/cosharelab/cosharelab/internal/domain"
 	"github.com/cosharelab/cosharelab/internal/ledger"
 	"github.com/cosharelab/cosharelab/internal/provider"
 	"github.com/cosharelab/cosharelab/internal/scheduler"
 	"github.com/cosharelab/cosharelab/internal/store"
 )
+
+type testEnv struct {
+	server    *httptest.Server
+	tokens    map[string]string
+	passwords map[string]string
+}
+
+var env *testEnv
+var defaultToken string
+
+var testSpecs = []auth.Spec{
+	{Username: "admin", DisplayName: "Administrator", Role: auth.RoleAdmin},
+	{Username: "lin", DisplayName: "Lin", Role: auth.RoleMember},
+	{Username: "mei", DisplayName: "Mei", Role: auth.RoleMember},
+	{Username: "ren", DisplayName: "Ren", Role: auth.RoleMember},
+}
 
 func newServer(t *testing.T) *httptest.Server {
 	t.Helper()
@@ -40,34 +58,56 @@ func newServer(t *testing.T) *httptest.Server {
 	engine := scheduler.New(scheduler.Config{Provider: adapter, Clock: clock})
 	svc := app.New(app.Config{Repo: repo, Ledger: wallet, Catalog: catalog,
 		Engine: engine, Provider: adapter, Clock: clock, Step: 30 * time.Second})
-	if err := svc.CreateProject(&domain.Project{ID: "proj_1", Name: "Studio", OwnerID: "u1"}); err != nil {
+	for _, spec := range testSpecs {
+		projectID := "proj_" + spec.Username
+		name := spec.DisplayName + " Workspace"
+		if err := svc.EnsureWorkspace(projectID, name, spec.Username, spec.DisplayName); err != nil {
+			t.Fatal(err)
+		}
+	}
+	accounts, credentials, err := auth.LoadOrCreate("", testSpecs)
+	if err != nil {
 		t.Fatal(err)
 	}
-	if err := svc.Grant("proj_1", 100, "seed"); err != nil {
-		t.Fatal(err)
+	passwords := make(map[string]string)
+	for _, credential := range credentials {
+		passwords[credential.Username] = credential.Password
 	}
-	server := httptest.NewServer(api.New(api.Config{Service: svc}).Handler())
+	server := httptest.NewServer(api.New(api.Config{Service: svc, Auth: accounts}).Handler())
 	t.Cleanup(server.Close)
+
+	tokens := make(map[string]string)
+	for _, spec := range testSpecs {
+		tokens[spec.Username] = loginToken(t, server.URL, spec.Username, passwords[spec.Username])
+	}
+	env = &testEnv{server: server, tokens: tokens, passwords: passwords}
+	defaultToken = tokens["lin"]
 	return server
 }
 
-func getJSON(t *testing.T, url string, target any) int {
+func loginToken(t *testing.T, baseURL, username, password string) string {
 	t.Helper()
-	response, err := http.Get(url)
+	request, _ := http.NewRequest(http.MethodPost, baseURL+"/v1/auth/login",
+		strings.NewReader(fmt.Sprintf(`{"username":%q,"password":%q}`, username, password)))
+	request.Header.Set("Content-Type", "application/json")
+	response, err := http.DefaultClient.Do(request)
 	if err != nil {
-		t.Fatalf("get %s: %v", url, err)
+		t.Fatalf("login: %v", err)
 	}
 	defer response.Body.Close()
-	body, _ := io.ReadAll(response.Body)
-	if target != nil && len(body) > 0 {
-		if err := json.Unmarshal(body, target); err != nil {
-			t.Fatalf("decode %s: %v (%s)", url, err, body)
-		}
+	var payload struct {
+		Token string `json:"token"`
 	}
-	return response.StatusCode
+	if err := json.NewDecoder(response.Body).Decode(&payload); err != nil {
+		t.Fatalf("login decode: %v", err)
+	}
+	if payload.Token == "" {
+		t.Fatalf("login failed for %s (%d)", username, response.StatusCode)
+	}
+	return payload.Token
 }
 
-func postJSON(t *testing.T, url string, payload any) (int, []byte) {
+func doJSON(t *testing.T, method, url, token string, payload any, target any) (int, []byte) {
 	t.Helper()
 	var body io.Reader
 	if payload != nil {
@@ -77,24 +117,51 @@ func postJSON(t *testing.T, url string, payload any) (int, []byte) {
 		}
 		body = bytes.NewReader(encoded)
 	}
-	request, err := http.NewRequest(http.MethodPost, url, body)
+	request, err := http.NewRequest(method, url, body)
 	if err != nil {
 		t.Fatal(err)
 	}
-	request.Header.Set("Content-Type", "application/json")
-	request.Header.Set("X-CoShare-User", "u_api")
+	if payload != nil {
+		request.Header.Set("Content-Type", "application/json")
+	}
+	if token != "" {
+		request.Header.Set("Authorization", "Bearer "+token)
+	}
 	response, err := http.DefaultClient.Do(request)
 	if err != nil {
-		t.Fatalf("post %s: %v", url, err)
+		t.Fatalf("%s %s: %v", method, url, err)
 	}
 	defer response.Body.Close()
 	raw, _ := io.ReadAll(response.Body)
+	if target != nil && len(raw) > 0 {
+		if err := json.Unmarshal(raw, target); err != nil {
+			t.Fatalf("decode %s: %v (%s)", url, err, raw)
+		}
+	}
 	return response.StatusCode, raw
+}
+
+func getJSON(t *testing.T, url string, target any) int {
+	code, _ := doJSON(t, http.MethodGet, url, defaultToken, nil, target)
+	return code
+}
+
+func getJSONAs(t *testing.T, url, token string, target any) int {
+	code, _ := doJSON(t, http.MethodGet, url, token, nil, target)
+	return code
+}
+
+func postJSON(t *testing.T, url string, payload any) (int, []byte) {
+	return doJSON(t, http.MethodPost, url, defaultToken, payload, nil)
+}
+
+func postJSONAs(t *testing.T, url, token string, payload any) (int, []byte) {
+	return doJSON(t, http.MethodPost, url, token, payload, nil)
 }
 
 func submitBody() map[string]any {
 	return map[string]any{
-		"projectId":   "proj_1",
+		"projectId":   "proj_lin",
 		"templateId":  "video_super_resolution",
 		"displayName": "API job",
 		"resource": map[string]any{
@@ -157,7 +224,7 @@ func TestCORSAndPreflight(t *testing.T) {
 func TestQuoteAndSubmitFlow(t *testing.T) {
 	server := newServer(t)
 	quote := map[string]any{
-		"projectId": "proj_1", "templateId": "video_super_resolution",
+		"projectId": "proj_lin", "templateId": "video_super_resolution",
 		"resource":   map[string]any{"gpuPreference": []string{"L4", "A100"}, "minVramGb": 24, "allowFallback": true},
 		"execution":  map[string]any{"maxRuntimeMinutes": 60},
 		"budget":     map[string]any{"maxCredits": 10},
@@ -183,14 +250,14 @@ func TestQuoteAndSubmitFlow(t *testing.T) {
 	if err := json.Unmarshal(raw, &job); err != nil {
 		t.Fatal(err)
 	}
-	if job.State != domain.StateQueued || job.SubmittedBy != "u_api" {
+	if job.State != domain.StateQueued || job.SubmittedBy != "lin" {
 		t.Fatalf("job = %+v", job)
 	}
 
 	var list struct {
 		Jobs []app.JobView `json:"jobs"`
 	}
-	if code := getJSON(t, server.URL+"/v1/jobs?project_id=proj_1", &list); code != 200 || len(list.Jobs) != 1 {
+	if code := getJSON(t, server.URL+"/v1/jobs?project_id=proj_lin", &list); code != 200 || len(list.Jobs) != 1 {
 		t.Fatalf("list = %d %+v", code, list)
 	}
 
@@ -210,10 +277,10 @@ func TestQuoteAndSubmitFlow(t *testing.T) {
 	}
 
 	var overview app.Overview
-	if code := getJSON(t, server.URL+"/v1/overview?project_id=proj_1", &overview); code != 200 {
+	if code := getJSON(t, server.URL+"/v1/overview?project_id=proj_lin", &overview); code != 200 {
 		t.Fatalf("overview code = %d", code)
 	}
-	if overview.Wallet.Reserved <= 0 || overview.Project.ID != "proj_1" {
+	if overview.Wallet.Reserved <= 0 || overview.Project.ID != "proj_lin" {
 		t.Fatalf("overview = %+v", overview)
 	}
 }
@@ -274,7 +341,7 @@ func TestWalletAndLedger(t *testing.T) {
 	_ = json.Unmarshal(raw, &job)
 
 	var wallet ledger.Wallet
-	if code := getJSON(t, server.URL+"/v1/wallet?project_id=proj_1", &wallet); code != 200 {
+	if code := getJSON(t, server.URL+"/v1/wallet?project_id=proj_lin", &wallet); code != 200 {
 		t.Fatalf("wallet code = %d", code)
 	}
 	if wallet.Reserved != job.HoldCredits {
@@ -282,7 +349,7 @@ func TestWalletAndLedger(t *testing.T) {
 	}
 
 	var ledgerView app.LedgerView
-	if code := getJSON(t, server.URL+"/v1/ledger?project_id=proj_1", &ledgerView); code != 200 {
+	if code := getJSON(t, server.URL+"/v1/ledger?project_id=proj_lin", &ledgerView); code != 200 {
 		t.Fatalf("ledger code = %d", code)
 	}
 	if len(ledgerView.Entries) != 2 || !ledgerView.Reconciled {
@@ -296,7 +363,7 @@ func TestWalletAndLedger(t *testing.T) {
 func TestAdminInventoryEndpoint(t *testing.T) {
 	server := newServer(t)
 	var admin app.AdminView
-	if code := getJSON(t, server.URL+"/v1/admin/inventory", &admin); code != 200 {
+	if code := getJSONAs(t, server.URL+"/v1/admin/inventory", env.tokens["admin"], &admin); code != 200 {
 		t.Fatalf("admin code = %d", code)
 	}
 	if len(admin.Inventory.Accounts) != 1 || admin.Inventory.Stock[domain.GPUL4] != 2 {
@@ -308,6 +375,7 @@ func TestInvalidJSON(t *testing.T) {
 	server := newServer(t)
 	request, _ := http.NewRequest(http.MethodPost, server.URL+"/v1/jobs",
 		strings.NewReader("{not json"))
+	request.Header.Set("Authorization", "Bearer "+defaultToken)
 	response, err := http.DefaultClient.Do(request)
 	if err != nil {
 		t.Fatal(err)
@@ -323,6 +391,7 @@ func TestEventStreamDeliversKeepalive(t *testing.T) {
 	context, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	request, _ := http.NewRequestWithContext(context, http.MethodGet, server.URL+"/v1/events/stream", nil)
+	request.Header.Set("Authorization", "Bearer "+defaultToken)
 	response, err := http.DefaultClient.Do(request)
 	if err != nil {
 		t.Fatalf("stream: %v", err)
@@ -385,6 +454,7 @@ func TestEnglishLocaleNegotiation(t *testing.T) {
 	// Accept-Language is honored when no explicit lang query is present.
 	request, _ := http.NewRequest(http.MethodGet, server.URL+"/v1/jobs/"+job.ID, nil)
 	request.Header.Set("Accept-Language", "en-US,en;q=0.9")
+	request.Header.Set("Authorization", "Bearer "+defaultToken)
 	response, err := http.DefaultClient.Do(request)
 	if err != nil {
 		t.Fatal(err)
@@ -396,5 +466,166 @@ func TestEnglishLocaleNegotiation(t *testing.T) {
 	}
 	if detail.StateMessage != "Queued" {
 		t.Fatalf("accept-language detail = %q", detail.StateMessage)
+	}
+}
+
+func TestUnauthenticatedRequestsAreRejected(t *testing.T) {
+	server := newServer(t)
+	var health map[string]any
+	if code := getJSONAs(t, server.URL+"/v1/health", "", &health); code != 200 {
+		t.Fatalf("health must stay public, got %d", code)
+	}
+	var body api.ErrorBody
+	if code := getJSONAs(t, server.URL+"/v1/jobs", "", &body); code != 401 {
+		t.Fatalf("unauth jobs = %d", code)
+	}
+	if body.Error.Code != "unauthorized" {
+		t.Fatalf("error = %+v", body)
+	}
+	if code, _ := postJSONAs(t, server.URL+"/v1/jobs", "", submitBody()); code != 401 {
+		t.Fatalf("unauth submit = %d", code)
+	}
+}
+
+func TestNonAdminCannotUseAdminEndpoints(t *testing.T) {
+	server := newServer(t)
+	lin := env.tokens["lin"]
+	if code := getJSONAs(t, server.URL+"/v1/admin/inventory", lin, nil); code != 403 {
+		t.Fatalf("inventory = %d", code)
+	}
+	if code := getJSONAs(t, server.URL+"/v1/admin/users", lin, nil); code != 403 {
+		t.Fatalf("users = %d", code)
+	}
+	if code, _ := postJSONAs(t, server.URL+"/v1/admin/users", lin, map[string]any{"username": "x"}); code != 403 {
+		t.Fatalf("create user = %d", code)
+	}
+}
+
+func TestProjectIsolation(t *testing.T) {
+	server := newServer(t)
+	_, raw := postJSON(t, server.URL+"/v1/jobs", submitBody())
+	var job app.JobView
+	if err := json.Unmarshal(raw, &job); err != nil {
+		t.Fatal(err)
+	}
+	mei := env.tokens["mei"]
+
+	var detail api.ErrorBody
+	if code := getJSONAs(t, server.URL+"/v1/jobs/"+job.ID, mei, &detail); code != 403 {
+		t.Fatalf("cross-project detail = %d", code)
+	}
+	if code := getJSONAs(t, server.URL+"/v1/jobs?project_id=proj_lin", mei, nil); code != 403 {
+		t.Fatalf("cross-project list = %d", code)
+	}
+	var jobs struct {
+		Jobs []app.JobView `json:"jobs"`
+	}
+	if code := getJSONAs(t, server.URL+"/v1/jobs", mei, &jobs); code != 200 || len(jobs.Jobs) != 0 {
+		t.Fatalf("mei jobs = %d %+v", code, jobs)
+	}
+	if code := getJSONAs(t, server.URL+"/v1/jobs/"+job.ID, env.tokens["admin"], &detail); code != 200 {
+		t.Fatalf("admin detail = %d", code)
+	}
+}
+
+func TestAdminUserLifecycle(t *testing.T) {
+	server := newServer(t)
+	admin := env.tokens["admin"]
+
+	var directory struct {
+		Users []auth.User `json:"users"`
+	}
+	if code := getJSONAs(t, server.URL+"/v1/admin/users", admin, &directory); code != 200 || len(directory.Users) != 4 {
+		t.Fatalf("users = %d %+v", code, directory)
+	}
+
+	code, raw := postJSONAs(t, server.URL+"/v1/admin/users", admin, map[string]any{
+		"username": "newbie", "displayName": "Newbie", "role": "member",
+	})
+	if code != 201 {
+		t.Fatalf("create = %d %s", code, raw)
+	}
+	var created struct {
+		User     auth.User `json:"user"`
+		Password string    `json:"password"`
+	}
+	_ = json.Unmarshal(raw, &created)
+	if created.Password == "" || created.User.Username != "newbie" {
+		t.Fatalf("created = %+v", created)
+	}
+	token := loginToken(t, server.URL, "newbie", created.Password)
+	var newbieProjects struct {
+		Projects []domain.Project `json:"projects"`
+	}
+	if code := getJSONAs(t, server.URL+"/v1/projects", token, &newbieProjects); code != 200 || len(newbieProjects.Projects) != 1 {
+		t.Fatalf("new user workspace = %d %+v", code, newbieProjects)
+	}
+	if newbieProjects.Projects[0].OwnerID != "newbie" {
+		t.Fatalf("workspace owner = %s", newbieProjects.Projects[0].OwnerID)
+	}
+
+	// Disable: login and existing tokens must both fail.
+	if code, _ := doJSON(t, http.MethodPatch, server.URL+"/v1/admin/users/newbie", admin,
+		map[string]any{"disabled": true}, nil); code != 200 {
+		t.Fatalf("disable = %d", code)
+	}
+	if code := getJSONAs(t, server.URL+"/v1/jobs", token, nil); code != 401 {
+		t.Fatalf("disabled token = %d", code)
+	}
+	request, _ := http.NewRequest(http.MethodPost, server.URL+"/v1/auth/login",
+		strings.NewReader(`{"username":"newbie","password":"`+created.Password+`"}`))
+	response, err := http.DefaultClient.Do(request)
+	if err != nil {
+		t.Fatal(err)
+	}
+	response.Body.Close()
+	if response.StatusCode != 401 {
+		t.Fatalf("disabled login = %d", response.StatusCode)
+	}
+
+	if code, _ := doJSON(t, http.MethodPatch, server.URL+"/v1/admin/users/newbie", admin,
+		map[string]any{"disabled": false}, nil); code != 200 {
+		t.Fatalf("enable = %d", code)
+	}
+	token = loginToken(t, server.URL, "newbie", created.Password)
+
+	// Reset password invalidates the old one.
+	code, raw = doJSON(t, http.MethodPost, server.URL+"/v1/admin/users/newbie/reset-password", admin, nil, nil)
+	if code != 200 {
+		t.Fatalf("reset = %d %s", code, raw)
+	}
+	var reset struct {
+		Password string `json:"password"`
+	}
+	_ = json.Unmarshal(raw, &reset)
+	if reset.Password == "" || reset.Password == created.Password {
+		t.Fatalf("reset password = %+v", reset)
+	}
+	_ = token
+	loginToken(t, server.URL, "newbie", reset.Password)
+
+	// Self-deletion is blocked.
+	if code, _ := doJSON(t, http.MethodDelete, server.URL+"/v1/admin/users/admin", admin, nil, nil); code != 409 {
+		t.Fatalf("self delete = %d", code)
+	}
+	if code, _ := doJSON(t, http.MethodDelete, server.URL+"/v1/admin/users/newbie", admin, nil, nil); code != 204 {
+		t.Fatalf("delete = %d", code)
+	}
+	if code := getJSONAs(t, server.URL+"/v1/admin/users", admin, &directory); code != 200 || len(directory.Users) != 4 {
+		t.Fatalf("users after delete = %+v", directory)
+	}
+}
+
+func TestLoginEndpointRejectsBadPassword(t *testing.T) {
+	server := newServer(t)
+	request, _ := http.NewRequest(http.MethodPost, server.URL+"/v1/auth/login",
+		strings.NewReader(`{"username":"lin","password":"wrong"}`))
+	response, err := http.DefaultClient.Do(request)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer response.Body.Close()
+	if response.StatusCode != 401 {
+		t.Fatalf("bad login = %d", response.StatusCode)
 	}
 }

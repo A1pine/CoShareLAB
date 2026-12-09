@@ -1,8 +1,10 @@
-// Package api adapts the application service to HTTP. It contains no business
-// rules: it decodes, authorizes the actor header, maps errors and encodes JSON.
+// Package api adapts the application service to HTTP. It authenticates bearer
+// tokens, enforces project access, maps errors and encodes JSON. Business rules
+// stay in the application layer.
 package api
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -16,12 +18,14 @@ import (
 	"time"
 
 	"github.com/cosharelab/cosharelab/internal/app"
+	"github.com/cosharelab/cosharelab/internal/auth"
 	"github.com/cosharelab/cosharelab/internal/i18n"
 )
 
 // Config wires the HTTP server.
 type Config struct {
 	Service       *app.Service
+	Auth          *auth.Service
 	StaticDir     string
 	AllowedOrigin string
 	Logger        *slog.Logger
@@ -30,11 +34,14 @@ type Config struct {
 // Server holds the router and dependencies.
 type Server struct {
 	svc    *app.Service
+	auth   *auth.Service
 	mux    *http.ServeMux
 	static string
 	origin string
 	logger *slog.Logger
 }
+
+type userContextKey struct{}
 
 // New builds the HTTP server and registers all routes.
 func New(cfg Config) *Server {
@@ -46,19 +53,23 @@ func New(cfg Config) *Server {
 	if origin == "" {
 		origin = "*"
 	}
-	s := &Server{svc: cfg.Service, mux: http.NewServeMux(), static: cfg.StaticDir,
-		origin: origin, logger: logger}
+	s := &Server{svc: cfg.Service, auth: cfg.Auth, mux: http.NewServeMux(),
+		static: cfg.StaticDir, origin: origin, logger: logger}
 	s.routes()
 	return s
 }
 
 // Handler returns the middleware-wrapped handler.
 func (s *Server) Handler() http.Handler {
-	return s.withCORS(s.withRecovery(s.mux))
+	return s.withCORS(s.withRecovery(s.withAuth(s.mux)))
 }
 
 func (s *Server) routes() {
 	s.mux.HandleFunc("GET /v1/health", s.handleHealth)
+	s.mux.HandleFunc("POST /v1/auth/login", s.handleLogin)
+	s.mux.HandleFunc("POST /v1/auth/logout", s.handleLogout)
+	s.mux.HandleFunc("GET /v1/auth/me", s.handleMe)
+
 	s.mux.HandleFunc("GET /v1/overview", s.handleOverview)
 	s.mux.HandleFunc("GET /v1/projects", s.handleProjects)
 	s.mux.HandleFunc("GET /v1/templates", s.handleTemplates)
@@ -73,7 +84,13 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("GET /v1/ledger", s.handleLedger)
 	s.mux.HandleFunc("GET /v1/events", s.handleEvents)
 	s.mux.HandleFunc("GET /v1/events/stream", s.handleEventStream)
-	s.mux.HandleFunc("GET /v1/admin/inventory", s.handleAdmin)
+
+	s.mux.HandleFunc("GET /v1/admin/inventory", s.handleAdminInventory)
+	s.mux.HandleFunc("GET /v1/admin/users", s.handleAdminUsers)
+	s.mux.HandleFunc("POST /v1/admin/users", s.handleAdminCreateUser)
+	s.mux.HandleFunc("PATCH /v1/admin/users/{username}", s.handleAdminUpdateUser)
+	s.mux.HandleFunc("POST /v1/admin/users/{username}/reset-password", s.handleAdminResetPassword)
+	s.mux.HandleFunc("DELETE /v1/admin/users/{username}", s.handleAdminDeleteUser)
 
 	if s.static != "" {
 		if info, err := os.Stat(s.static); err == nil && info.IsDir() {
@@ -82,12 +99,173 @@ func (s *Server) routes() {
 	}
 }
 
+// ---- authentication ------------------------------------------------------
+
+func (s *Server) withAuth(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if !strings.HasPrefix(r.URL.Path, "/v1/") ||
+			r.URL.Path == "/v1/health" || r.URL.Path == "/v1/auth/login" {
+			next.ServeHTTP(w, r)
+			return
+		}
+		token := tokenFromRequest(r, r.URL.Path == "/v1/events/stream")
+		if token == "" || s.auth == nil {
+			unauthorized(w, r, s)
+			return
+		}
+		user, ok := s.auth.Authenticate(token)
+		if !ok {
+			unauthorized(w, r, s)
+			return
+		}
+		next.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), userContextKey{}, user)))
+	})
+}
+
+func unauthorized(w http.ResponseWriter, r *http.Request, s *Server) {
+	w.Header().Set("WWW-Authenticate", "Bearer")
+	writeError(w, http.StatusUnauthorized, "unauthorized",
+		s.svc.Translate(localeOf(r), "error.unauthorized.message", nil), "")
+}
+
+func currentUser(r *http.Request) (auth.User, bool) {
+	user, ok := r.Context().Value(userContextKey{}).(auth.User)
+	return user, ok
+}
+
+func tokenFromRequest(r *http.Request, allowQuery bool) string {
+	if header := r.Header.Get("Authorization"); strings.HasPrefix(header, "Bearer ") {
+		return strings.TrimSpace(strings.TrimPrefix(header, "Bearer "))
+	}
+	if allowQuery {
+		return r.URL.Query().Get("token")
+	}
+	return ""
+}
+
+func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
+	var request struct {
+		Username string `json:"username"`
+		Password string `json:"password"`
+	}
+	if err := decodeJSON(r, &request); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid_json",
+			s.svc.Translate(localeOf(r), "error.invalid_json.message", nil), "")
+		return
+	}
+	if s.auth == nil {
+		writeError(w, http.StatusInternalServerError, "internal", "authentication is not configured", "")
+		return
+	}
+	token, user, err := s.auth.Login(request.Username, request.Password)
+	if err != nil {
+		writeError(w, http.StatusUnauthorized, "invalid_credentials",
+			s.svc.Translate(localeOf(r), "error.invalid_credentials.message", nil),
+			s.svc.Translate(localeOf(r), "error.invalid_credentials.action", nil))
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"token": token, "user": user})
+}
+
+func (s *Server) handleLogout(w http.ResponseWriter, r *http.Request) {
+	if s.auth != nil {
+		s.auth.Logout(tokenFromRequest(r, false))
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
+
+func (s *Server) handleMe(w http.ResponseWriter, r *http.Request) {
+	user, ok := currentUser(r)
+	if !ok {
+		unauthorized(w, r, s)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"user": user})
+}
+
+// ---- project access ------------------------------------------------------
+
+func (s *Server) canAccessProject(user auth.User, projectID string) bool {
+	if user.Role == auth.RoleAdmin {
+		return true
+	}
+	for _, project := range s.svc.Projects() {
+		if project.ID != projectID {
+			continue
+		}
+		for _, member := range project.Members {
+			if member.UserID == user.Username {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func (s *Server) allowedProjects(user auth.User) map[string]bool {
+	allowed := make(map[string]bool)
+	if user.Role == auth.RoleAdmin {
+		for _, project := range s.svc.Projects() {
+			allowed[project.ID] = true
+		}
+		return allowed
+	}
+	for _, project := range s.svc.Projects() {
+		for _, member := range project.Members {
+			if member.UserID == user.Username {
+				allowed[project.ID] = true
+				break
+			}
+		}
+	}
+	return allowed
+}
+
+// resolveProjectID returns an explicit or first accessible project.
+func (s *Server) resolveProjectID(r *http.Request, user auth.User) (string, bool) {
+	if id := r.URL.Query().Get("project_id"); id != "" {
+		return id, s.canAccessProject(user, id)
+	}
+	for _, project := range s.svc.Projects() {
+		if s.canAccessProject(user, project.ID) {
+			return project.ID, true
+		}
+	}
+	return "", true
+}
+
+func (s *Server) forbid(w http.ResponseWriter, r *http.Request) {
+	writeError(w, http.StatusForbidden, "forbidden",
+		s.svc.Translate(localeOf(r), "error.forbidden.message", nil), "")
+}
+
+func (s *Server) requireAdmin(w http.ResponseWriter, r *http.Request) (auth.User, bool) {
+	user, ok := currentUser(r)
+	if !ok {
+		unauthorized(w, r, s)
+		return auth.User{}, false
+	}
+	if user.Role != auth.RoleAdmin {
+		s.forbid(w, r)
+		return auth.User{}, false
+	}
+	return user, true
+}
+
+// ---- platform ------------------------------------------------------------
+
 func (s *Server) handleHealth(w http.ResponseWriter, _ *http.Request) {
 	writeJSON(w, http.StatusOK, s.svc.Health())
 }
 
 func (s *Server) handleOverview(w http.ResponseWriter, r *http.Request) {
-	overview, err := s.svc.Overview(r.URL.Query().Get("project_id"), localeOf(r))
+	user, _ := currentUser(r)
+	projectID, ok := s.resolveProjectID(r, user)
+	if !ok {
+		s.forbid(w, r)
+		return
+	}
+	overview, err := s.svc.Overview(projectID, localeOf(r))
 	if err != nil {
 		s.writeError(w, r, err)
 		return
@@ -95,8 +273,16 @@ func (s *Server) handleOverview(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, overview)
 }
 
-func (s *Server) handleProjects(w http.ResponseWriter, _ *http.Request) {
-	writeJSON(w, http.StatusOK, map[string]any{"projects": s.svc.Projects()})
+func (s *Server) handleProjects(w http.ResponseWriter, r *http.Request) {
+	user, _ := currentUser(r)
+	allowed := s.allowedProjects(user)
+	projects := make([]any, 0)
+	for _, project := range s.svc.Projects() {
+		if allowed[project.ID] {
+			projects = append(projects, project)
+		}
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"projects": projects})
 }
 
 func (s *Server) handleTemplates(w http.ResponseWriter, r *http.Request) {
@@ -108,27 +294,64 @@ func (s *Server) handleGPUs(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleQueue(w http.ResponseWriter, r *http.Request) {
-	writeJSON(w, http.StatusOK, map[string]any{"queue": s.svc.Queue(localeOf(r))})
+	user, _ := currentUser(r)
+	allowed := s.allowedProjects(user)
+	items := s.svc.Queue(localeOf(r))
+	filtered := make([]any, 0, len(items))
+	for _, item := range items {
+		if allowed[item.ProjectID] {
+			filtered = append(filtered, item)
+		}
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"queue": filtered})
 }
 
 func (s *Server) handleJobs(w http.ResponseWriter, r *http.Request) {
-	jobs := s.svc.Jobs(r.URL.Query().Get("project_id"), localeOf(r))
+	user, _ := currentUser(r)
+	projectID := r.URL.Query().Get("project_id")
+	if projectID != "" && !s.canAccessProject(user, projectID) {
+		s.forbid(w, r)
+		return
+	}
+	jobs := s.svc.Jobs(projectID, localeOf(r))
+	if projectID == "" && user.Role != auth.RoleAdmin {
+		allowed := s.allowedProjects(user)
+		filtered := make([]any, 0, len(jobs))
+		for _, job := range jobs {
+			if allowed[job.ProjectID] {
+				filtered = append(filtered, job)
+			}
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"jobs": filtered})
+		return
+	}
 	writeJSON(w, http.StatusOK, map[string]any{"jobs": jobs})
 }
 
 func (s *Server) handleJob(w http.ResponseWriter, r *http.Request) {
+	user, _ := currentUser(r)
 	view, err := s.svc.Job(r.PathValue("id"), localeOf(r))
 	if err != nil {
 		s.writeError(w, r, err)
+		return
+	}
+	if !s.canAccessProject(user, view.ProjectID) {
+		s.forbid(w, r)
 		return
 	}
 	writeJSON(w, http.StatusOK, view)
 }
 
 func (s *Server) handleQuote(w http.ResponseWriter, r *http.Request) {
+	user, _ := currentUser(r)
 	var req app.QuoteRequest
 	if err := decodeJSON(r, &req); err != nil {
-		writeError(w, http.StatusBadRequest, "invalid_json", s.svc.Translate(localeOf(r), "error.invalid_json.message", nil), "")
+		writeError(w, http.StatusBadRequest, "invalid_json",
+			s.svc.Translate(localeOf(r), "error.invalid_json.message", nil), "")
+		return
+	}
+	if !s.canAccessProject(user, req.ProjectID) {
+		s.forbid(w, r)
 		return
 	}
 	quote, err := s.svc.Quote(req, localeOf(r))
@@ -140,14 +363,18 @@ func (s *Server) handleQuote(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleSubmit(w http.ResponseWriter, r *http.Request) {
+	user, _ := currentUser(r)
 	var req app.SubmitRequest
 	if err := decodeJSON(r, &req); err != nil {
-		writeError(w, http.StatusBadRequest, "invalid_json", s.svc.Translate(localeOf(r), "error.invalid_json.message", nil), "")
+		writeError(w, http.StatusBadRequest, "invalid_json",
+			s.svc.Translate(localeOf(r), "error.invalid_json.message", nil), "")
 		return
 	}
-	if req.SubmittedBy == "" {
-		req.SubmittedBy = actorFrom(r)
+	if !s.canAccessProject(user, req.ProjectID) {
+		s.forbid(w, r)
+		return
 	}
+	req.SubmittedBy = user.Username
 	view, err := s.svc.Submit(req, localeOf(r))
 	if err != nil {
 		s.writeError(w, r, err)
@@ -157,25 +384,42 @@ func (s *Server) handleSubmit(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleAction(w http.ResponseWriter, r *http.Request) {
-	var payload app.ActionPayload
-	if r.ContentLength != 0 {
-		if err := decodeJSON(r, &payload); err != nil && !errors.Is(err, io.EOF) {
-			writeError(w, http.StatusBadRequest, "invalid_json", s.svc.Translate(localeOf(r), "error.invalid_json.message", nil), "")
-			return
-		}
-	}
-	view, err := s.svc.Act(r.Context(), r.PathValue("id"), r.PathValue("action"), actorFrom(r), payload, localeOf(r))
+	user, _ := currentUser(r)
+	view, err := s.svc.Job(r.PathValue("id"), localeOf(r))
 	if err != nil {
 		s.writeError(w, r, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, view)
+	if !s.canAccessProject(user, view.ProjectID) {
+		s.forbid(w, r)
+		return
+	}
+	var payload app.ActionPayload
+	if r.ContentLength != 0 {
+		if err := decodeJSON(r, &payload); err != nil && !errors.Is(err, io.EOF) {
+			writeError(w, http.StatusBadRequest, "invalid_json",
+				s.svc.Translate(localeOf(r), "error.invalid_json.message", nil), "")
+			return
+		}
+	}
+	updated, err := s.svc.Act(r.Context(), r.PathValue("id"), r.PathValue("action"),
+		user.Username, payload, localeOf(r))
+	if err != nil {
+		s.writeError(w, r, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, updated)
 }
 
 func (s *Server) handleWallet(w http.ResponseWriter, r *http.Request) {
-	projectID := s.projectID(r)
-	wallet, ok := s.svc.Wallet(projectID)
+	user, _ := currentUser(r)
+	projectID, ok := s.resolveProjectID(r, user)
 	if !ok {
+		s.forbid(w, r)
+		return
+	}
+	wallet, exists := s.svc.Wallet(projectID)
+	if !exists {
 		s.writeError(w, r, app.ErrNotFound)
 		return
 	}
@@ -183,7 +427,12 @@ func (s *Server) handleWallet(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleLedger(w http.ResponseWriter, r *http.Request) {
-	projectID := s.projectID(r)
+	user, _ := currentUser(r)
+	projectID, ok := s.resolveProjectID(r, user)
+	if !ok {
+		s.forbid(w, r)
+		return
+	}
 	limit := queryInt(r, "limit", 100)
 	view, err := s.svc.Ledger(projectID, limit, localeOf(r))
 	if err != nil {
@@ -194,24 +443,139 @@ func (s *Server) handleLedger(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleEvents(w http.ResponseWriter, r *http.Request) {
+	user, _ := currentUser(r)
+	allowed := s.allowedProjects(user)
 	limit := queryInt(r, "limit", 50)
-	writeJSON(w, http.StatusOK, map[string]any{"events": s.svc.Events(limit, localeOf(r))})
+	events := s.svc.Events(limit, localeOf(r))
+	filtered := make([]any, 0, len(events))
+	for _, event := range events {
+		if event.ProjectID == "" {
+			if user.Role == auth.RoleAdmin {
+				filtered = append(filtered, event)
+			}
+			continue
+		}
+		if allowed[event.ProjectID] {
+			filtered = append(filtered, event)
+		}
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"events": filtered})
 }
 
-func (s *Server) handleAdmin(w http.ResponseWriter, _ *http.Request) {
+func (s *Server) handleAdminInventory(w http.ResponseWriter, r *http.Request) {
+	if _, ok := s.requireAdmin(w, r); !ok {
+		return
+	}
 	writeJSON(w, http.StatusOK, s.svc.Admin())
 }
 
-func (s *Server) projectID(r *http.Request) string {
-	if id := r.URL.Query().Get("project_id"); id != "" {
-		return id
+// ---- admin: user directory ----------------------------------------------
+
+func (s *Server) handleAdminUsers(w http.ResponseWriter, r *http.Request) {
+	if _, ok := s.requireAdmin(w, r); !ok {
+		return
 	}
-	projects := s.svc.Projects()
-	if len(projects) > 0 {
-		return projects[0].ID
+	if s.auth == nil {
+		writeJSON(w, http.StatusOK, map[string]any{"users": []auth.User{}})
+		return
 	}
-	return ""
+	writeJSON(w, http.StatusOK, map[string]any{"users": s.auth.ListUsers()})
 }
+
+func (s *Server) handleAdminCreateUser(w http.ResponseWriter, r *http.Request) {
+	if _, ok := s.requireAdmin(w, r); !ok || s.auth == nil {
+		return
+	}
+	var request struct {
+		Username    string    `json:"username"`
+		DisplayName string    `json:"displayName"`
+		Role        auth.Role `json:"role"`
+	}
+	if err := decodeJSON(r, &request); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid_json",
+			s.svc.Translate(localeOf(r), "error.invalid_json.message", nil), "")
+		return
+	}
+	if request.Role == "" {
+		request.Role = auth.RoleMember
+	}
+	user, password, err := s.auth.CreateUser(auth.Spec{
+		Username: request.Username, DisplayName: request.DisplayName, Role: request.Role,
+	})
+	if err != nil {
+		s.writeError(w, r, err)
+		return
+	}
+	displayName := strings.TrimSpace(user.DisplayName)
+	if displayName == "" {
+		displayName = user.Username
+	}
+	if err := s.svc.EnsureWorkspace("proj_"+user.Username, displayName+" Workspace",
+		user.Username, displayName); err != nil {
+		s.logger.Error("provision workspace", "user", user.Username, "error", err)
+	}
+	writeJSON(w, http.StatusCreated, map[string]any{"user": user, "password": password})
+}
+
+func (s *Server) handleAdminUpdateUser(w http.ResponseWriter, r *http.Request) {
+	admin, ok := s.requireAdmin(w, r)
+	if !ok || s.auth == nil {
+		return
+	}
+	var request struct {
+		Role     *auth.Role `json:"role"`
+		Disabled *bool      `json:"disabled"`
+	}
+	if err := decodeJSON(r, &request); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid_json",
+			s.svc.Translate(localeOf(r), "error.invalid_json.message", nil), "")
+		return
+	}
+	target := r.PathValue("username")
+	if target == admin.Username && request.Disabled != nil && *request.Disabled {
+		writeError(w, http.StatusConflict, "cannot_disable_self",
+			s.svc.Translate(localeOf(r), "error.cannot_disable_self.message", nil), "")
+		return
+	}
+	user, err := s.auth.UpdateUser(target, request.Role, request.Disabled)
+	if err != nil {
+		s.writeError(w, r, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"user": user})
+}
+
+func (s *Server) handleAdminResetPassword(w http.ResponseWriter, r *http.Request) {
+	if _, ok := s.requireAdmin(w, r); !ok || s.auth == nil {
+		return
+	}
+	password, err := s.auth.ResetPassword(r.PathValue("username"))
+	if err != nil {
+		s.writeError(w, r, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"password": password})
+}
+
+func (s *Server) handleAdminDeleteUser(w http.ResponseWriter, r *http.Request) {
+	admin, ok := s.requireAdmin(w, r)
+	if !ok || s.auth == nil {
+		return
+	}
+	target := r.PathValue("username")
+	if target == admin.Username {
+		writeError(w, http.StatusConflict, "cannot_delete_self",
+			s.svc.Translate(localeOf(r), "error.cannot_delete_self.message", nil), "")
+		return
+	}
+	if err := s.auth.DeleteUser(target); err != nil {
+		s.writeError(w, r, err)
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
+
+// ---- event stream --------------------------------------------------------
 
 // handleEventStream streams control-plane events as Server-Sent Events. The
 // service publishes into an in-process broker; this handler is the consumer, so
@@ -222,6 +586,8 @@ func (s *Server) handleEventStream(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, "stream_unsupported", "streaming unsupported", "")
 		return
 	}
+	user, _ := currentUser(r)
+	allowed := s.allowedProjects(user)
 	w.Header().Set("Content-Type", "text/event-stream")
 	w.Header().Set("Cache-Control", "no-cache")
 	w.Header().Set("Connection", "keep-alive")
@@ -236,6 +602,12 @@ func (s *Server) handleEventStream(w http.ResponseWriter, r *http.Request) {
 		if seen[event.ID] {
 			return
 		}
+		if event.ProjectID != "" && !allowed[event.ProjectID] {
+			return
+		}
+		if event.ProjectID == "" && user.Role != auth.RoleAdmin {
+			return
+		}
 		seen[event.ID] = true
 		payload, err := json.Marshal(event)
 		if err != nil {
@@ -244,7 +616,6 @@ func (s *Server) handleEventStream(w http.ResponseWriter, r *http.Request) {
 		fmt.Fprintf(w, "event: %s\nid: %s\ndata: %s\n\n", event.Type, event.ID, payload)
 	}
 
-	// Replay the latest snapshot, then follow the live stream.
 	for _, event := range s.svc.Events(20, locale) {
 		write(event)
 	}
@@ -273,11 +644,13 @@ func (s *Server) handleEventStream(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
+// ---- middleware and encoding --------------------------------------------
+
 func (s *Server) withCORS(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Access-Control-Allow-Origin", s.origin)
-		w.Header().Set("Access-Control-Allow-Methods", "GET,POST,OPTIONS")
-		w.Header().Set("Access-Control-Allow-Headers", "Content-Type,X-CoShare-User")
+		w.Header().Set("Access-Control-Allow-Methods", "GET,POST,PATCH,DELETE,OPTIONS")
+		w.Header().Set("Access-Control-Allow-Headers", "Content-Type,Authorization")
 		if r.Method == http.MethodOptions {
 			w.WriteHeader(http.StatusNoContent)
 			return
@@ -291,7 +664,7 @@ func (s *Server) withRecovery(next http.Handler) http.Handler {
 		defer func() {
 			if recovered := recover(); recovered != nil {
 				s.logger.Error("panic", "path", r.URL.Path, "error", recovered)
-				writeError(w, http.StatusInternalServerError, "internal", "服务器内部错误", "")
+				writeError(w, http.StatusInternalServerError, "internal", s.svc.Translate(localeOf(r), "error.internal.message", nil), "")
 			}
 		}()
 		started := time.Now()
@@ -313,6 +686,18 @@ func (s *Server) writeError(w http.ResponseWriter, r *http.Request, err error) {
 			action = s.svc.Translate(locale, key+".action", validation.Params)
 		}
 		writeErrorWithField(w, http.StatusBadRequest, validation.Code, message, action, validation.Field)
+	case errors.Is(err, auth.ErrInvalidCredentials):
+		writeError(w, http.StatusUnauthorized, "invalid_credentials",
+			s.svc.Translate(locale, "error.invalid_credentials.message", nil), "")
+	case errors.Is(err, auth.ErrConflict):
+		writeError(w, http.StatusConflict, "username_taken",
+			s.svc.Translate(locale, "error.username_taken.message", nil), "")
+	case errors.Is(err, auth.ErrUserNotFound):
+		writeError(w, http.StatusNotFound, "not_found",
+			s.svc.Translate(locale, "error.not_found.message", nil), "")
+	case errors.Is(err, auth.ErrLastAdmin):
+		writeError(w, http.StatusConflict, "last_admin",
+			s.svc.Translate(locale, "error.last_admin.message", nil), "")
 	case errors.Is(err, app.ErrNotFound):
 		writeError(w, http.StatusNotFound, "not_found", s.svc.Translate(locale, "error.not_found.message", nil), "")
 	default:
@@ -348,7 +733,6 @@ func writeJSON(w http.ResponseWriter, status int, payload any) {
 	w.Header().Set("Content-Type", "application/json; charset=utf-8")
 	w.WriteHeader(status)
 	if err := json.NewEncoder(w).Encode(payload); err != nil {
-		// The response is already committed; nothing else can be done.
 		return
 	}
 }
@@ -367,13 +751,6 @@ func localeOf(r *http.Request) i18n.Locale {
 		return i18n.Parse(raw)
 	}
 	return i18n.Parse(r.Header.Get("Accept-Language"))
-}
-
-func actorFrom(r *http.Request) string {
-	if actor := strings.TrimSpace(r.Header.Get("X-CoShare-User")); actor != "" {
-		return actor
-	}
-	return "user_demo"
 }
 
 func queryInt(r *http.Request, key string, fallback int) int {

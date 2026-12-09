@@ -46,11 +46,11 @@ func New(kind string, cfg Config) (Adapter, error) {
 func DefaultConfig() Config {
 	return Config{
 		Accounts: []AccountConfig{
-			{ID: "acc_pool_a", Label: "Shared Pool A", Region: "asia", Credits: 120,
+			{ID: "acc_pool_a", Label: "Simulated Colab Pool A", Region: "asia", Credits: 120,
 				Eligible: []domain.GPUModel{domain.GPUT4, domain.GPUL4, domain.GPUA100, domain.GPUG4}},
-			{ID: "acc_pool_b", Label: "Shared Pool B", Region: "us", Credits: 80,
+			{ID: "acc_pool_b", Label: "Simulated Colab Pool B", Region: "us", Credits: 80,
 				Eligible: []domain.GPUModel{domain.GPUT4, domain.GPUL4, domain.GPUA100}},
-			{ID: "acc_pool_c", Label: "Shared Pool C", Region: "asia", Credits: 40,
+			{ID: "acc_pool_c", Label: "Simulated Colab Pool C", Region: "asia", Credits: 40,
 				Eligible: []domain.GPUModel{domain.GPUT4, domain.GPUL4}},
 		},
 		Stock: map[domain.GPUModel]int{
