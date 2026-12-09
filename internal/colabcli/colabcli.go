@@ -6,6 +6,7 @@ package colabcli
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"fmt"
 	"os"
 	"os/exec"
@@ -57,7 +58,7 @@ func New(cfg Config) *Service {
 		cfg.Gcloud = "gcloud"
 	}
 	if cfg.AuthMode == "" {
-		cfg.AuthMode = "adc"
+		cfg.AuthMode = "oauth2"
 	}
 	if cfg.Timeout <= 0 {
 		cfg.Timeout = 20 * time.Second
@@ -113,6 +114,78 @@ func (s *Service) Status(ctx context.Context) Status {
 	return status
 }
 
+// SmokeResult summarizes a real `colab run` execution.
+type SmokeResult struct {
+	Success         bool           `json:"success"`
+	GPU             string         `json:"gpu"`
+	Output          string         `json:"output"`
+	Result          map[string]any `json:"result,omitempty"`
+	DurationSeconds float64        `json:"durationSeconds"`
+	UsageBefore     string         `json:"usageBefore,omitempty"`
+	UsageAfter      string         `json:"usageAfter,omitempty"`
+	Error           string         `json:"error,omitempty"`
+}
+
+// RunSmoke executes a fixed script on a fresh real Colab GPU. `colab run`
+// releases the VM automatically unless the process is killed externally.
+func (s *Service) RunSmoke(ctx context.Context, gpu, script string) SmokeResult {
+	result := SmokeResult{GPU: gpu}
+	if s.binary == "" {
+		result.Error = "google-colab-cli is not installed"
+		return result
+	}
+	switch strings.ToUpper(gpu) {
+	case "T4", "L4", "G4", "A100", "H100":
+	default:
+		result.Error = "unsupported GPU"
+		return result
+	}
+	if _, err := os.Stat(script); err != nil {
+		result.Error = "smoke script not found: " + script
+		return result
+	}
+
+	usageCtx, cancel := context.WithTimeout(ctx, s.cfg.Timeout)
+	result.UsageBefore, _ = s.run(usageCtx, s.binary, s.authArgs("usage")...)
+	cancel()
+
+	args := []string{"--auth", s.cfg.AuthMode}
+	if s.cfg.OAuthConfig != "" {
+		args = append(args, "--client-oauth-config", s.cfg.OAuthConfig)
+	}
+	// Docs: --timeout is "seconds to wait without output", not total runtime.
+	// The script emits progress before download, training and evaluation.
+	args = append(args, "run", "--gpu", strings.ToUpper(gpu), "--timeout", "300", script)
+
+	started := time.Now()
+	output, err := s.runWithTimeout(ctx, 20*time.Minute, s.binary, args...)
+	result.DurationSeconds = time.Since(started).Seconds()
+	result.Output = trimOutput(output, 20000)
+	if err != nil {
+		result.Error = err.Error()
+		if result.Output == "" {
+			result.Output = result.Error
+		}
+		return result
+	}
+	for _, line := range strings.Split(output, "\n") {
+		line = strings.TrimSpace(line)
+		if !strings.HasPrefix(line, "COSHARE_RESULT ") {
+			continue
+		}
+		var parsed map[string]any
+		if json.Unmarshal([]byte(strings.TrimPrefix(line, "COSHARE_RESULT ")), &parsed) == nil {
+			result.Result = parsed
+		}
+	}
+	result.Success = true
+
+	usageAfterCtx, afterCancel := context.WithTimeout(ctx, s.cfg.Timeout)
+	result.UsageAfter, _ = s.run(usageAfterCtx, s.binary, s.authArgs("usage")...)
+	afterCancel()
+	return result
+}
+
 // Email returns the authenticated identity, if discoverable.
 func (s *Service) Email(ctx context.Context) (string, error) {
 	status := s.Status(ctx)
@@ -149,9 +222,14 @@ func (s *Service) verifyCommand() string {
 	return base + " usage"
 }
 
-// run executes a command with a bounded timeout and returns combined output.
+// run executes a command with the configured probe timeout.
 func (s *Service) run(ctx context.Context, binary string, args ...string) (string, error) {
-	timeoutCtx, cancel := context.WithTimeout(ctx, s.cfg.Timeout)
+	return s.runWithTimeout(ctx, s.cfg.Timeout, binary, args...)
+}
+
+// runWithTimeout executes a command with an explicit timeout.
+func (s *Service) runWithTimeout(ctx context.Context, timeout time.Duration, binary string, args ...string) (string, error) {
+	timeoutCtx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 	command := exec.CommandContext(timeoutCtx, binary, args...)
 	command.Env = append(os.Environ(), "NO_COLOR=1", "TERM=dumb")

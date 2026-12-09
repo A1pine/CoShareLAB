@@ -92,3 +92,45 @@ func TestOAuthCommandIncludesConfig(t *testing.T) {
 		t.Fatalf("login = %q", status.LoginCommand)
 	}
 }
+
+func TestRunSmokeUsesCLIAndParsesResult(t *testing.T) {
+	dir := t.TempDir()
+	colab := filepath.Join(dir, "colab")
+	script := `#!/bin/sh
+case "$1" in
+  version) echo "colab 0.5.0"; exit 0 ;;
+  --auth)
+    if [ "$3" = "usage" ]; then echo "Current balance: 10 compute units"; exit 0; fi
+    if [ "$3" = "run" ]; then
+      echo "Provisioning T4..."
+      echo 'COSHARE_RESULT {"gpu":"Tesla T4","test_accuracy":0.91,"train_loss":0.31,"seconds":4.2}'
+      exit 0
+    fi
+    ;;
+esac
+exit 2
+`
+	if err := os.WriteFile(colab, []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	smoke := filepath.Join(dir, "mnist.py")
+	if err := os.WriteFile(smoke, []byte("print('ok')\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	service := colabcli.New(colabcli.Config{
+		Binary: colab, Gcloud: "/missing/gcloud", AuthMode: "oauth2", Timeout: time.Second,
+	})
+	result := service.RunSmoke(context.Background(), "T4", smoke)
+	if !result.Success || result.GPU != "T4" {
+		t.Fatalf("result = %+v", result)
+	}
+	if result.Result["test_accuracy"] != 0.91 || !strings.Contains(result.Output, "Tesla T4") {
+		t.Fatalf("result = %+v", result)
+	}
+	if result.UsageBefore == "" || result.UsageAfter == "" {
+		t.Fatalf("usage = %+v", result)
+	}
+	if bad := service.RunSmoke(context.Background(), "V100", smoke); bad.Success || bad.Error == "" {
+		t.Fatalf("unsupported gpu = %+v", bad)
+	}
+}
