@@ -27,7 +27,9 @@ import (
 	"github.com/cosharelab/cosharelab/internal/domain"
 	"github.com/cosharelab/cosharelab/internal/i18n"
 	"github.com/cosharelab/cosharelab/internal/ledger"
+	"github.com/cosharelab/cosharelab/internal/notebook"
 	"github.com/cosharelab/cosharelab/internal/proxy"
+	"github.com/cosharelab/cosharelab/internal/shared"
 )
 
 // Config wires the HTTP server.
@@ -38,6 +40,8 @@ type Config struct {
 	CLI           *colabcli.Service
 	SmokeScript   string
 	Proxy         *proxy.Manager
+	Notebooks     *notebook.Manager
+	Shared        *shared.Manager
 	StaticDir     string
 	AllowedOrigin string
 	Logger        *slog.Logger
@@ -51,6 +55,8 @@ type Server struct {
 	cli    *colabcli.Service
 	smoke  string
 	proxy  *proxy.Manager
+	books  *notebook.Manager
+	shared *shared.Manager
 	mux    *http.ServeMux
 	static string
 	origin string
@@ -70,8 +76,8 @@ func New(cfg Config) *Server {
 		origin = "*"
 	}
 	s := &Server{svc: cfg.Service, auth: cfg.Auth, colab: cfg.Colab, cli: cfg.CLI,
-		smoke: cfg.SmokeScript, proxy: cfg.Proxy, mux: http.NewServeMux(), static: cfg.StaticDir,
-		origin: origin, logger: logger}
+		smoke: cfg.SmokeScript, proxy: cfg.Proxy, books: cfg.Notebooks, shared: cfg.Shared,
+		mux: http.NewServeMux(), static: cfg.StaticDir, origin: origin, logger: logger}
 	if s.smoke == "" {
 		s.smoke = "scripts/mnist_t4_smoke.py"
 	}
@@ -111,6 +117,18 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("GET /v1/wallet", s.handleWallet)
 	s.mux.HandleFunc("GET /v1/ledger", s.handleLedger)
 	s.mux.HandleFunc("GET /v1/events", s.handleEvents)
+	s.mux.HandleFunc("GET /v1/notebooks", s.handleNotebooks)
+	s.mux.HandleFunc("POST /v1/notebooks", s.handleCreateNotebook)
+	s.mux.HandleFunc("GET /v1/notebooks/{id}", s.handleNotebook)
+	s.mux.HandleFunc("PUT /v1/notebooks/{id}", s.handleUpdateNotebook)
+	s.mux.HandleFunc("DELETE /v1/notebooks/{id}", s.handleDeleteNotebook)
+	s.mux.HandleFunc("POST /v1/notebooks/{id}/start", s.handleStartNotebook)
+	s.mux.HandleFunc("POST /v1/notebooks/{id}/stop", s.handleStopNotebook)
+	s.mux.HandleFunc("POST /v1/notebooks/{id}/run-all", s.handleRunAllNotebook)
+	s.mux.HandleFunc("POST /v1/notebooks/{id}/cells/{index}/run", s.handleRunNotebookCell)
+	s.mux.HandleFunc("POST /v1/notebooks/{id}/import", s.handleImportNotebook)
+	s.mux.HandleFunc("GET /v1/shared/folders", s.handleSharedFolders)
+	s.mux.HandleFunc("GET /v1/shared/folders/{id}/files", s.handleSharedFiles)
 	s.mux.HandleFunc("GET /v1/events/stream", s.handleEventStream)
 
 	s.mux.HandleFunc("GET /v1/admin/inventory", s.handleAdminInventory)
@@ -136,6 +154,10 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("POST /v1/admin/colab/accounts/{id}/probe", s.handleAdminColabProbe)
 	s.mux.HandleFunc("DELETE /v1/admin/colab/accounts/{id}", s.handleAdminColabDisconnect)
 	s.mux.HandleFunc("PUT /v1/admin/colab/accounts/{id}/proxy", s.handleAdminColabAssignProxy)
+	s.mux.HandleFunc("GET /v1/admin/shared/folders", s.handleAdminSharedFolders)
+	s.mux.HandleFunc("POST /v1/admin/shared/folders", s.handleAdminCreateSharedFolder)
+	s.mux.HandleFunc("DELETE /v1/admin/shared/folders/{id}", s.handleAdminDeleteSharedFolder)
+	s.mux.HandleFunc("PUT /v1/admin/shared/folders/{id}/acl", s.handleAdminSharedACL)
 	s.mux.HandleFunc("GET /v1/admin/proxies", s.handleAdminProxies)
 	s.mux.HandleFunc("POST /v1/admin/proxies", s.handleAdminAddProxy)
 	s.mux.HandleFunc("POST /v1/admin/proxies/{id}/test", s.handleAdminTestProxy)
@@ -933,6 +955,291 @@ func (s *Server) handleAdminAdjustCredits(w http.ResponseWriter, r *http.Request
 	})
 }
 
+// ---- notebooks -----------------------------------------------------------
+
+func (s *Server) notebookForUser(w http.ResponseWriter, r *http.Request, user auth.User) (*notebook.Notebook, bool) {
+	if s.books == nil {
+		writeError(w, http.StatusServiceUnavailable, "notebook_unavailable", "notebook service unavailable", "")
+		return nil, false
+	}
+	book, err := s.books.Get(r.PathValue("id"))
+	if err != nil {
+		s.writeError(w, r, err)
+		return nil, false
+	}
+	if !s.canAccessProject(user, book.ProjectID) {
+		s.forbid(w, r)
+		return nil, false
+	}
+	return book, true
+}
+
+func (s *Server) handleNotebooks(w http.ResponseWriter, r *http.Request) {
+	user, _ := currentUser(r)
+	if s.books == nil {
+		writeJSON(w, http.StatusOK, map[string]any{"notebooks": []any{}})
+		return
+	}
+	projectID, ok := s.resolveProjectID(r, user)
+	if !ok {
+		s.forbid(w, r)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"notebooks": s.books.List(projectID)})
+}
+
+func (s *Server) handleCreateNotebook(w http.ResponseWriter, r *http.Request) {
+	user, _ := currentUser(r)
+	if s.books == nil {
+		writeError(w, http.StatusServiceUnavailable, "notebook_unavailable", "notebook service unavailable", "")
+		return
+	}
+	var request struct {
+		ProjectID string          `json:"projectId"`
+		Name      string          `json:"name"`
+		Cells     []notebook.Cell `json:"cells"`
+	}
+	if err := decodeJSON(r, &request); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid_json",
+			s.svc.Translate(localeOf(r), "error.invalid_json.message", nil), "")
+		return
+	}
+	if !s.canAccessProject(user, request.ProjectID) {
+		s.forbid(w, r)
+		return
+	}
+	book, err := s.books.Create(request.ProjectID, user.Username, request.Name, request.Cells)
+	if err != nil {
+		s.writeError(w, r, err)
+		return
+	}
+	writeJSON(w, http.StatusCreated, book)
+}
+
+func (s *Server) handleNotebook(w http.ResponseWriter, r *http.Request) {
+	user, _ := currentUser(r)
+	book, ok := s.notebookForUser(w, r, user)
+	if !ok {
+		return
+	}
+	writeJSON(w, http.StatusOK, book)
+}
+
+func (s *Server) handleUpdateNotebook(w http.ResponseWriter, r *http.Request) {
+	user, _ := currentUser(r)
+	book, ok := s.notebookForUser(w, r, user)
+	if !ok {
+		return
+	}
+	var request struct {
+		Name              string          `json:"name"`
+		Cells             []notebook.Cell `json:"cells"`
+		GPU               string          `json:"gpu"`
+		MaxRuntimeMinutes int             `json:"maxRuntimeMinutes"`
+		MaxCredits        float64         `json:"maxCredits"`
+	}
+	if err := decodeJSON(r, &request); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid_json",
+			s.svc.Translate(localeOf(r), "error.invalid_json.message", nil), "")
+		return
+	}
+	updated, err := s.books.Update(book.ID, request.Name, request.Cells, request.GPU,
+		request.MaxRuntimeMinutes, request.MaxCredits)
+	if err != nil {
+		s.writeError(w, r, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, updated)
+}
+
+func (s *Server) handleDeleteNotebook(w http.ResponseWriter, r *http.Request) {
+	user, _ := currentUser(r)
+	book, ok := s.notebookForUser(w, r, user)
+	if !ok {
+		return
+	}
+	if err := s.books.Delete(r.Context(), book.ID); err != nil {
+		s.writeError(w, r, err)
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
+
+func (s *Server) handleStartNotebook(w http.ResponseWriter, r *http.Request) {
+	user, _ := currentUser(r)
+	book, ok := s.notebookForUser(w, r, user)
+	if !ok {
+		return
+	}
+	started, err := s.books.Start(r.Context(), book.ID)
+	if err != nil {
+		s.writeError(w, r, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, started)
+}
+
+func (s *Server) handleStopNotebook(w http.ResponseWriter, r *http.Request) {
+	user, _ := currentUser(r)
+	book, ok := s.notebookForUser(w, r, user)
+	if !ok {
+		return
+	}
+	stopped, err := s.books.Stop(r.Context(), book.ID)
+	if err != nil {
+		s.writeError(w, r, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, stopped)
+}
+
+func (s *Server) handleRunNotebookCell(w http.ResponseWriter, r *http.Request) {
+	user, _ := currentUser(r)
+	book, ok := s.notebookForUser(w, r, user)
+	if !ok {
+		return
+	}
+	index, err := strconv.Atoi(r.PathValue("index"))
+	if err != nil || index < 0 {
+		writeError(w, http.StatusBadRequest, "cell_index_invalid", "invalid cell index", "")
+		return
+	}
+	updated, err := s.books.RunCell(r.Context(), book.ID, index)
+	if err != nil {
+		s.writeError(w, r, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, updated)
+}
+
+func (s *Server) handleRunAllNotebook(w http.ResponseWriter, r *http.Request) {
+	user, _ := currentUser(r)
+	book, ok := s.notebookForUser(w, r, user)
+	if !ok {
+		return
+	}
+	updated, err := s.books.RunAll(r.Context(), book.ID)
+	if err != nil {
+		s.writeError(w, r, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, updated)
+}
+
+func (s *Server) handleImportNotebook(w http.ResponseWriter, r *http.Request) {
+	user, _ := currentUser(r)
+	book, ok := s.notebookForUser(w, r, user)
+	if !ok {
+		return
+	}
+	var request struct {
+		FolderID string `json:"folderId"`
+		FileName string `json:"fileName"`
+	}
+	if err := decodeJSON(r, &request); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid_json",
+			s.svc.Translate(localeOf(r), "error.invalid_json.message", nil), "")
+		return
+	}
+	updated, err := s.books.Import(r.Context(), book.ID, request.FolderID, user.Username, request.FileName)
+	if err != nil {
+		s.writeError(w, r, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, updated)
+}
+
+// ---- shared folders ------------------------------------------------------
+
+func (s *Server) handleSharedFolders(w http.ResponseWriter, r *http.Request) {
+	user, _ := currentUser(r)
+	if s.shared == nil {
+		writeJSON(w, http.StatusOK, map[string]any{"folders": []any{}})
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"folders": s.shared.ListForUser(user.Username)})
+}
+
+func (s *Server) handleSharedFiles(w http.ResponseWriter, r *http.Request) {
+	user, _ := currentUser(r)
+	if s.shared == nil {
+		writeError(w, http.StatusServiceUnavailable, "shared_unavailable", "shared folders unavailable", "")
+		return
+	}
+	files, err := s.shared.ListFiles(r.PathValue("id"), user.Username)
+	if err != nil {
+		s.writeError(w, r, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"files": files})
+}
+
+func (s *Server) handleAdminSharedFolders(w http.ResponseWriter, r *http.Request) {
+	if _, ok := s.requireAdmin(w, r); !ok {
+		return
+	}
+	if s.shared == nil {
+		writeJSON(w, http.StatusOK, map[string]any{"folders": []any{}})
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"folders": s.shared.ListAll()})
+}
+
+func (s *Server) handleAdminCreateSharedFolder(w http.ResponseWriter, r *http.Request) {
+	user, ok := s.requireAdmin(w, r)
+	if !ok || s.shared == nil {
+		return
+	}
+	var request struct {
+		Name     string          `json:"name"`
+		Path     string          `json:"path"`
+		Provider shared.Provider `json:"provider"`
+	}
+	if err := decodeJSON(r, &request); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid_json",
+			s.svc.Translate(localeOf(r), "error.invalid_json.message", nil), "")
+		return
+	}
+	folder, err := s.shared.Add(user.Username, request.Name, request.Path, request.Provider)
+	if err != nil {
+		s.writeError(w, r, err)
+		return
+	}
+	writeJSON(w, http.StatusCreated, folder)
+}
+
+func (s *Server) handleAdminDeleteSharedFolder(w http.ResponseWriter, r *http.Request) {
+	if _, ok := s.requireAdmin(w, r); !ok || s.shared == nil {
+		return
+	}
+	if err := s.shared.Delete(r.PathValue("id")); err != nil {
+		s.writeError(w, r, err)
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
+
+func (s *Server) handleAdminSharedACL(w http.ResponseWriter, r *http.Request) {
+	if _, ok := s.requireAdmin(w, r); !ok || s.shared == nil {
+		return
+	}
+	var request struct {
+		Username   string            `json:"username"`
+		Permission shared.Permission `json:"permission"`
+	}
+	if err := decodeJSON(r, &request); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid_json",
+			s.svc.Translate(localeOf(r), "error.invalid_json.message", nil), "")
+		return
+	}
+	folder, err := s.shared.SetPermission(r.PathValue("id"), request.Username, request.Permission)
+	if err != nil {
+		s.writeError(w, r, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, folder)
+}
+
 // ---- admin: Colab authentication -----------------------------------------
 
 func (s *Server) colabConfigured(w http.ResponseWriter, r *http.Request) bool {
@@ -1559,6 +1866,27 @@ func (s *Server) writeError(w http.ResponseWriter, r *http.Request, err error) {
 	case errors.Is(err, app.ErrProjectNotPrivate):
 		writeError(w, http.StatusBadRequest, "project_not_private",
 			s.svc.Translate(locale, "error.project_not_private.message", nil), "")
+	case errors.Is(err, notebook.ErrNotFound):
+		writeError(w, http.StatusNotFound, "not_found", s.svc.Translate(locale, "error.not_found.message", nil), "")
+	case errors.Is(err, notebook.ErrNotRunning):
+		writeError(w, http.StatusConflict, "notebook_not_running",
+			s.svc.Translate(locale, "error.notebook_not_running.message", nil), "")
+	case errors.Is(err, notebook.ErrBudget):
+		writeError(w, http.StatusBadRequest, "credit_insufficient",
+			s.svc.Translate(locale, "error.credit_insufficient.message", nil), "")
+	case errors.Is(err, notebook.ErrKernel):
+		writeError(w, http.StatusBadGateway, "notebook_kernel_failed",
+			s.svc.Translate(locale, "error.notebook_kernel_failed.message", nil), "")
+	case errors.Is(err, notebook.ErrImport):
+		writeError(w, http.StatusForbidden, "notebook_import_failed",
+			s.svc.Translate(locale, "error.notebook_import_failed.message", nil), "")
+	case errors.Is(err, shared.ErrForbidden):
+		s.forbid(w, r)
+	case errors.Is(err, shared.ErrFolderNotFound):
+		writeError(w, http.StatusNotFound, "not_found", s.svc.Translate(locale, "error.not_found.message", nil), "")
+	case errors.Is(err, shared.ErrUnsafePath), errors.Is(err, shared.ErrNotAFile), errors.Is(err, shared.ErrInvalidPath):
+		writeError(w, http.StatusBadRequest, "shared_path_invalid",
+			s.svc.Translate(locale, "error.shared_path_invalid.message", nil), "")
 	case errors.Is(err, app.ErrNotFound):
 		writeError(w, http.StatusNotFound, "not_found", s.svc.Translate(locale, "error.not_found.message", nil), "")
 	default:

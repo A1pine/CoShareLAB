@@ -8,6 +8,8 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -19,9 +21,11 @@ import (
 	"github.com/cosharelab/cosharelab/internal/colabcli"
 	"github.com/cosharelab/cosharelab/internal/domain"
 	"github.com/cosharelab/cosharelab/internal/ledger"
+	"github.com/cosharelab/cosharelab/internal/notebook"
 	"github.com/cosharelab/cosharelab/internal/provider"
 	"github.com/cosharelab/cosharelab/internal/proxy"
 	"github.com/cosharelab/cosharelab/internal/scheduler"
+	"github.com/cosharelab/cosharelab/internal/shared"
 	"github.com/cosharelab/cosharelab/internal/store"
 )
 
@@ -79,10 +83,16 @@ func newServer(t *testing.T) *httptest.Server {
 	colab := colabauth.New(colabauth.Config{
 		DevMode: true, ConsoleURL: "http://console.test/admin",
 	}, adapter)
+	sharedFolders := shared.New()
+	books := notebook.New(notebook.Config{
+		Ledger: wallet, Catalog: catalog, Kernel: &fakeBookKernel{},
+		Shared: sharedFolders, Clock: clock,
+	})
 	proxyPool := proxy.New(proxy.Config{Checker: staticChecker{}})
 	cli := colabcli.New(colabcli.Config{Binary: "/missing/colab", Gcloud: "/missing/gcloud", Timeout: time.Second})
 	server := httptest.NewServer(api.New(api.Config{
 		Service: svc, Auth: accounts, Colab: colab, CLI: cli, Proxy: proxyPool,
+		Notebooks: books, Shared: sharedFolders,
 	}).Handler())
 	t.Cleanup(server.Close)
 
@@ -1200,5 +1210,94 @@ func TestAdminColabCLIStatusAndGuards(t *testing.T) {
 	}
 	if code, _ := postJSONAs(t, server.URL+"/v1/admin/colab/cli/connect", admin, map[string]any{}); code != 409 {
 		t.Fatalf("connect without cli = %d", code)
+	}
+}
+
+type fakeBookKernel struct {
+	stopped []string
+}
+
+func (f *fakeBookKernel) StartSession(context.Context, string, string) error { return nil }
+func (f *fakeBookKernel) StopSession(_ context.Context, name string) error {
+	f.stopped = append(f.stopped, name)
+	return nil
+}
+func (f *fakeBookKernel) ExecFile(context.Context, string, string) (string, error) {
+	return "cell output ok", nil
+}
+func (f *fakeBookKernel) UploadFile(context.Context, string, string, string) error { return nil }
+
+func TestNotebookAPIAndSharedImportPermissions(t *testing.T) {
+	server := newServer(t)
+	lin := env.tokens["lin"]
+	mei := env.tokens["mei"]
+	admin := env.tokens["admin"]
+
+	code, raw := postJSONAs(t, server.URL+"/v1/notebooks", lin, map[string]any{
+		"projectId": "proj_lin",
+		"name":      "MNIST notebook",
+		"cells":     []map[string]any{{"type": "code", "source": "print(1)"}},
+	})
+	if code != 201 {
+		t.Fatalf("create notebook = %d %s", code, raw)
+	}
+	var book notebook.Notebook
+	_ = json.Unmarshal(raw, &book)
+
+	if code := getJSONAs(t, server.URL+"/v1/notebooks/"+book.ID, mei, nil); code != 403 {
+		t.Fatalf("cross-project notebook = %d", code)
+	}
+	if code, _ := postJSONAs(t, server.URL+"/v1/notebooks/"+book.ID+"/start", lin, map[string]any{}); code != 200 {
+		t.Fatalf("start notebook = %d", code)
+	}
+	code, raw = postJSONAs(t, server.URL+"/v1/notebooks/"+book.ID+"/cells/0/run", lin, map[string]any{})
+	if code != 200 {
+		t.Fatalf("run cell = %d %s", code, raw)
+	}
+	_ = json.Unmarshal(raw, &book)
+	if len(book.Cells) != 1 || len(book.Cells[0].Outputs) != 1 || book.Cells[0].Outputs[0] != "cell output ok" {
+		t.Fatalf("cell output = %+v", book.Cells)
+	}
+
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "input.txt"), []byte("shared"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	code, raw = postJSONAs(t, server.URL+"/v1/admin/shared/folders", admin, map[string]any{
+		"name": "Main Drive", "path": dir, "provider": "gdrive",
+	})
+	if code != 201 {
+		t.Fatalf("create shared folder = %d %s", code, raw)
+	}
+	var folder shared.Folder
+	_ = json.Unmarshal(raw, &folder)
+	if code, _ := doJSON(t, http.MethodPut, server.URL+"/v1/admin/shared/folders/"+folder.ID+"/acl",
+		admin, map[string]any{"username": "lin", "permission": "read"}, nil); code != 200 {
+		t.Fatalf("grant acl = %d", code)
+	}
+	var folders struct {
+		Folders []shared.Folder `json:"folders"`
+	}
+	if code := getJSONAs(t, server.URL+"/v1/shared/folders", lin, &folders); code != 200 || len(folders.Folders) != 1 {
+		t.Fatalf("lin shared folders = %d %+v", code, folders)
+	}
+	if code := getJSONAs(t, server.URL+"/v1/shared/folders", mei, &folders); code != 200 || len(folders.Folders) != 0 {
+		t.Fatalf("mei shared folders = %+v", folders)
+	}
+
+	code, raw = postJSONAs(t, server.URL+"/v1/notebooks/"+book.ID+"/import", lin, map[string]any{
+		"folderId": folder.ID, "fileName": "input.txt",
+	})
+	if code != 200 {
+		t.Fatalf("import = %d %s", code, raw)
+	}
+	_ = json.Unmarshal(raw, &book)
+	if len(book.ImportedFiles) != 1 {
+		t.Fatalf("imported = %+v", book.ImportedFiles)
+	}
+
+	code, _ = postJSONAs(t, server.URL+"/v1/notebooks/"+book.ID+"/stop", lin, map[string]any{})
+	if code != 200 {
+		t.Fatalf("stop notebook = %d", code)
 	}
 }
