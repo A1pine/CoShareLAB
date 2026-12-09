@@ -394,3 +394,56 @@ func TestInviteExpiryAndRegistrationSwitch(t *testing.T) {
 		t.Fatalf("expired = %v", err)
 	}
 }
+
+func TestChangePasswordRotatesTokenAndPassword(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "a.json")
+	service, credentials, err := auth.LoadOrCreate(path, specs())
+	if err != nil {
+		t.Fatal(err)
+	}
+	password := ""
+	for _, credential := range credentials {
+		if credential.Username == "lin" {
+			password = credential.Password
+		}
+	}
+	oldToken, _, err := service.Login("lin", password)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if _, err := service.ChangePassword("lin", "wrong", "new-password"); err != auth.ErrPasswordMismatch {
+		t.Fatalf("wrong current = %v", err)
+	}
+	if _, err := service.ChangePassword("lin", password, "short"); err != auth.ErrWeakPassword {
+		t.Fatalf("weak = %v", err)
+	}
+	if _, err := service.ChangePassword("lin", password, password); err != auth.ErrPasswordUnchanged {
+		t.Fatalf("unchanged = %v", err)
+	}
+
+	newToken, err := service.ChangePassword("lin", password, "new-password")
+	if err != nil {
+		t.Fatalf("change: %v", err)
+	}
+	if _, ok := service.Authenticate(oldToken); ok {
+		t.Fatal("old token survived password change")
+	}
+	if _, ok := service.Authenticate(newToken); !ok {
+		t.Fatal("new token is invalid")
+	}
+	if _, _, err := service.Login("lin", password); err != auth.ErrInvalidCredentials {
+		t.Fatal("old password still works")
+	}
+	if _, _, err := service.Login("lin", "new-password"); err != nil {
+		t.Fatalf("new password: %v", err)
+	}
+
+	reloaded, _, err := auth.LoadOrCreate(path, specs())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := reloaded.Login("lin", "new-password"); err != nil {
+		t.Fatalf("persisted password: %v", err)
+	}
+}

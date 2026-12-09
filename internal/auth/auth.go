@@ -67,6 +67,8 @@ var (
 	ErrInviteExhausted    = errors.New("auth: invite code has no uses left")
 	ErrRegistrationClosed = errors.New("auth: self-registration is disabled")
 	ErrWeakPassword       = errors.New("auth: password must be at least 8 characters")
+	ErrPasswordMismatch   = errors.New("auth: current password is incorrect")
+	ErrPasswordUnchanged  = errors.New("auth: new password must differ from the current one")
 	ErrInvalidUsername    = errors.New("auth: username must be 3-32 characters of a-z, 0-9, dot, dash or underscore")
 )
 
@@ -340,6 +342,49 @@ func (s *Service) UpdateUser(username string, role *Role, disabled *bool) (User,
 		return User{}, err
 	}
 	return account.User, nil
+}
+
+// ChangePassword verifies the current password, rotates the hash, revokes every
+// existing token and returns a fresh token for the caller.
+func (s *Service) ChangePassword(username, current, next string) (string, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	account, ok := s.accounts[normalizeUsername(username)]
+	if !ok {
+		return "", ErrInvalidCredentials
+	}
+	if !verifyPassword(account, current) {
+		return "", ErrPasswordMismatch
+	}
+	if len(next) < 8 || len(next) > 128 {
+		return "", ErrWeakPassword
+	}
+	if verifyPassword(account, next) {
+		return "", ErrPasswordUnchanged
+	}
+	salt := make([]byte, saltLength)
+	if _, err := rand.Read(salt); err != nil {
+		return "", err
+	}
+	hash, err := hashPassword(next, salt)
+	if err != nil {
+		return "", err
+	}
+	oldSalt, oldHash := account.Salt, account.Hash
+	account.Salt, account.Hash = salt, hash
+	if err := s.persistLocked(); err != nil {
+		account.Salt, account.Hash = oldSalt, oldHash
+		return "", err
+	}
+	s.revokeUserTokensLocked(account.User.Username)
+	token, err := newToken()
+	if err != nil {
+		return "", err
+	}
+	s.tokens[tokenKey(token)] = session{
+		username: account.User.Username, expiresAt: s.now().Add(s.ttl),
+	}
+	return token, nil
 }
 
 // ResetPassword rotates an account password and revokes its sessions.
