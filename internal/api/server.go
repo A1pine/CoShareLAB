@@ -36,6 +36,7 @@ type Config struct {
 	Auth          *auth.Service
 	Colab         *colabauth.Service
 	CLI           *colabcli.Service
+	SmokeScript   string
 	Proxy         *proxy.Manager
 	StaticDir     string
 	AllowedOrigin string
@@ -48,6 +49,7 @@ type Server struct {
 	auth   *auth.Service
 	colab  *colabauth.Service
 	cli    *colabcli.Service
+	smoke  string
 	proxy  *proxy.Manager
 	mux    *http.ServeMux
 	static string
@@ -68,7 +70,11 @@ func New(cfg Config) *Server {
 		origin = "*"
 	}
 	s := &Server{svc: cfg.Service, auth: cfg.Auth, colab: cfg.Colab, cli: cfg.CLI,
-		proxy: cfg.Proxy, mux: http.NewServeMux(), static: cfg.StaticDir, origin: origin, logger: logger}
+		smoke: cfg.SmokeScript, proxy: cfg.Proxy, mux: http.NewServeMux(), static: cfg.StaticDir,
+		origin: origin, logger: logger}
+	if s.smoke == "" {
+		s.smoke = "scripts/mnist_t4_smoke.py"
+	}
 	s.routes()
 	return s
 }
@@ -126,6 +132,7 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("POST /v1/admin/colab/manual/complete", s.handleAdminColabManualComplete)
 	s.mux.HandleFunc("GET /v1/admin/colab/cli", s.handleAdminColabCLI)
 	s.mux.HandleFunc("POST /v1/admin/colab/cli/connect", s.handleAdminColabCLIConnect)
+	s.mux.HandleFunc("POST /v1/admin/colab/smoke", s.handleAdminColabSmoke)
 	s.mux.HandleFunc("POST /v1/admin/colab/accounts/{id}/probe", s.handleAdminColabProbe)
 	s.mux.HandleFunc("DELETE /v1/admin/colab/accounts/{id}", s.handleAdminColabDisconnect)
 	s.mux.HandleFunc("PUT /v1/admin/colab/accounts/{id}/proxy", s.handleAdminColabAssignProxy)
@@ -1181,6 +1188,42 @@ func (s *Server) handleAdminDeleteProxy(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 	w.WriteHeader(http.StatusNoContent)
+}
+
+func (s *Server) handleAdminColabSmoke(w http.ResponseWriter, r *http.Request) {
+	if _, ok := s.requireAdmin(w, r); !ok {
+		return
+	}
+	if s.cli == nil {
+		writeError(w, http.StatusServiceUnavailable, "colab_cli_missing",
+			s.svc.Translate(localeOf(r), "error.colab_cli_missing.message", nil), "")
+		return
+	}
+	status := s.cli.Status(r.Context())
+	if !status.Installed {
+		writeError(w, http.StatusConflict, "colab_cli_missing",
+			s.svc.Translate(localeOf(r), "error.colab_cli_missing.message", nil), "")
+		return
+	}
+	if !status.Authenticated {
+		writeError(w, http.StatusConflict, "colab_cli_unauthenticated",
+			s.svc.Translate(localeOf(r), "error.colab_cli_unauthenticated.message", nil), "")
+		return
+	}
+	var request struct {
+		GPU string `json:"gpu"`
+	}
+	if r.ContentLength != 0 {
+		_ = decodeJSON(r, &request)
+	}
+	if request.GPU == "" {
+		request.GPU = "T4"
+	}
+	s.logger.Info("real GPU smoke test starting", "gpu", request.GPU, "script", s.smoke)
+	result := s.cli.RunSmoke(r.Context(), request.GPU, s.smoke)
+	s.logger.Info("real GPU smoke test finished", "gpu", result.GPU,
+		"success", result.Success, "seconds", result.DurationSeconds)
+	writeJSON(w, http.StatusOK, result)
 }
 
 func (s *Server) handleAdminColabCLI(w http.ResponseWriter, r *http.Request) {
