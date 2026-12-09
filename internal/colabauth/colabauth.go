@@ -388,6 +388,53 @@ func (s *Service) DevConnect(_ context.Context, email, label, region string) (Ac
 	return public, nil
 }
 
+// ConnectCLI registers an identity already authenticated by the official
+// google-colab-cli. The CLI owns the token; the platform stores only metadata.
+func (s *Service) ConnectCLI(email, label, region string) (Account, error) {
+	email = strings.TrimSpace(strings.ToLower(email))
+	if strings.TrimSpace(label) == "" {
+		if email != "" {
+			label = email
+		} else {
+			label = "Colab CLI"
+		}
+	}
+	if strings.TrimSpace(region) == "" {
+		region = "local"
+	}
+	identity := email
+	if identity == "" {
+		identity = label
+	}
+	if s.admin == nil {
+		return Account{}, ErrNoProvider
+	}
+	id := "acc_cli_" + sha256Hex(identity)[:12]
+	if !s.providerHas(id) {
+		if err := s.admin.AddAccount(provider.AccountConfig{
+			ID: id, Label: label, Region: region, Credits: 100, Eligible: allGPUs(),
+		}); err != nil {
+			return Account{}, err
+		}
+	}
+	now := s.now()
+	s.mu.Lock()
+	existing, ok := s.accounts[id]
+	if !ok {
+		existing = &record{Account: Account{ID: id, Credits: 100}}
+		s.accounts[id] = existing
+	}
+	existing.Email = email
+	existing.Label = label
+	existing.Region = region
+	existing.Mode = "cli"
+	existing.Status = "connected"
+	existing.ConnectedAt = now
+	public := existing.Account
+	s.mu.Unlock()
+	return public, nil
+}
+
 // AssignProxy binds (or clears) the egress proxy used by this account.
 func (s *Service) AssignProxy(id, proxyID string) (Account, error) {
 	s.mu.Lock()
