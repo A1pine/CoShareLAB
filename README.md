@@ -21,7 +21,7 @@ state transitions, credit invariants, claiming errors, leases and budget fuses.
 Requirements: Go 1.24+, Node 20+.
 
 ```sh
-# terminal 1 — control plane with demo data on :8080
+# terminal 1 — control plane on :8080
 go run ./cmd/cosharelabd
 
 # terminal 2 — console on :5173 (proxies /v1 to :8080)
@@ -30,10 +30,13 @@ npm install
 npm run dev
 ```
 
-Open <http://localhost:5173>. With `-demo=true` (default) the daemon seeds
-`Northlight Studio` (240 credits, four jobs across interactive, standard, batch and
-opportunistic tiers) and a second project, `Signal Lab` (120 credits, one transcription job),
-so the project switcher and project-scoped queue are visible immediately.
+On first boot the daemon creates four accounts — one admin and three members — and prints their
+generated passwords. The same one-time report is written to `var/bootstrap-credentials.txt`
+(mode 0600); account hashes live in `var/accounts.json`. No demo projects or jobs are created:
+each account receives its own empty workspace with 100 starting credits.
+
+Open <http://localhost:5173>, sign in, and use **Admin → Users & accounts** to create, disable,
+re-role, reset or delete accounts. `var/` is intentionally untracked.
 
 Production-style single binary:
 
@@ -44,7 +47,10 @@ cd .. && go build -o bin/cosharelabd ./cmd/cosharelabd
 ```
 
 Flags: `-addr`, `-static`, `-tick` (real interval, default 900 ms), `-step` (simulated time per
-tick, default 30 s), `-provider`, `-demo`.
+tick, default 30 s), `-provider`, `-accounts`, `-credentials`.
+
+If port 8080 is taken, start the API with `-addr :8081` and the console with
+`VITE_API_TARGET=http://127.0.0.1:8081 npm run dev`.
 
 ## What the slice proves
 
@@ -59,18 +65,30 @@ tick, default 30 s), `-provider`, `-demo`.
 | Budget warns at 80 %, hard-stops at 100 % | `app.runStep` | `app/lifecycle_test.go` |
 | Cancelling before start refunds fully | `app.cancelLocked` | `app/lifecycle_test.go` |
 | English and Chinese never fall back to a raw key | `i18n.Bundle` | `i18n/i18n_test.go` |
+| Passwords are salted PBKDF2 hashes, never plaintext | `auth.LoadOrCreate` | `auth/auth_test.go` |
+| Disabling or deleting an account revokes its token | `auth.UpdateUser` / `DeleteUser` | `auth/auth_test.go` |
+| Users only reach their own projects and jobs | `api.canAccessProject` | `api/server_test.go` |
+| Only admins can open the user directory | `api.requireAdmin` | `api/server_test.go` |
 
 ## API
 
-All endpoints accept `?lang=zh|en` or `Accept-Language`. Errors are `{ "error": { "code",
-"message", "action", "field" } }` so the UI can show the next step instead of a generic failure.
+All endpoints except `/v1/health` and `/v1/auth/login` require
+`Authorization: Bearer <token>`. Tokens last 12 hours and are revoked on logout, disable, reset
+or delete. Errors are `{ "error": { "code", "message", "action", "field" } }` so the UI can show
+the next step instead of a generic failure. `?lang=zh|en` / `Accept-Language` selects copy.
 
 ```sh
-curl 'localhost:8080/v1/health'
-curl 'localhost:8080/v1/overview?lang=en'
-curl 'localhost:8080/v1/templates?lang=zh'
+TOKEN=$(curl -s -X POST localhost:8080/v1/auth/login \
+  -H 'Content-Type: application/json' \
+  -d '{"username":"admin","password":"<from var/bootstrap-credentials.txt>"}' \
+  | jq -r .token)
+
+curl -H "Authorization: Bearer $TOKEN" 'localhost:8080/v1/overview?lang=en'
+curl -H "Authorization: Bearer $TOKEN" 'localhost:8080/v1/admin/users'
+curl -H "Authorization: Bearer $TOKEN" 'localhost:8080/v1/templates?lang=zh'
 
 curl -X POST localhost:8080/v1/jobs \
+  -H "Authorization: Bearer $TOKEN" \
   -H 'Content-Type: application/json' -H 'X-CoShare-User: u_lin' \
   -d '{
     "projectId": "proj_northlight",
@@ -85,8 +103,8 @@ curl -X POST localhost:8080/v1/jobs \
     "scheduling": { "qos": "standard" }
   }'
 
-curl -X POST localhost:8080/v1/jobs/<id>/actions/cancel
-curl 'localhost:8080/v1/events/stream?lang=en'   # SSE
+curl -X POST -H "Authorization: Bearer $TOKEN" localhost:8080/v1/jobs/<id>/actions/cancel
+curl -H "Authorization: Bearer $TOKEN" 'localhost:8080/v1/events/stream?lang=en'   # SSE
 ```
 
 Full route list is in [`docs/DEVELOPMENT_PLAN.md`](docs/DEVELOPMENT_PLAN.md).
@@ -127,11 +145,12 @@ Every transition stores a reason key, actor, timestamp, session/attempt and cred
 ## Layout
 
 ```
-cmd/cosharelabd        process wiring, demo seed, scheduler loop
+cmd/cosharelabd        process wiring, account bootstrap, scheduler loop
 internal/api           HTTP/SSE transport and error envelope
 internal/app           use cases, tick orchestration, view projection
 internal/scheduler     queue planning, fenced claiming, backoff
 internal/priority      explainable multifactor formula
+internal/auth          accounts, PBKDF2 hashes, bearer tokens
 internal/ledger        append-only wallets and reconciliation
 internal/provider      adapter port + deterministic Colab simulator
 internal/store         in-memory repositories behind a factory
@@ -152,9 +171,11 @@ cd web && npx tsc --noEmit && npm run build
 
 ## Known limits (intentional)
 
-- The store is in memory; restarting the daemon resets jobs and wallets.
-- The provider is a deterministic simulator, not Google OAuth/Colab Runtime.
-- Authentication is a demo actor header, not real RBAC enforcement.
+- Jobs, wallets and sessions are in memory; restarting the daemon keeps accounts but resets
+  projects/jobs (workspaces are recreated with their starting grant).
+- The provider is a deterministic simulator, not Google OAuth/Colab Runtime. Its three
+  "Simulated Colab Pool" accounts represent capacity, not user data.
+- Tokens are in-memory only, so restarting the daemon signs every browser out.
 - Object storage, NATS/Postgres, Prometheus and an external watchdog are ports, not deployments.
 - Off-peak scheduling windows, reservations, true dual-GPU migration and admin force-stop are not
   wired yet; the flags and event vocabulary exist so they can be added without schema changes.

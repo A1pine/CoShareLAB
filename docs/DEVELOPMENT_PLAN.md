@@ -238,3 +238,26 @@ The product ships bilingual (Simplified Chinese / English) from day one.
   re-reads localized server copy when it changes.
 - **Invariant:** a missing key returns the key itself, which fails visible tests rather than
   silently showing Chinese to an English user.
+
+---
+
+## 10. Accounts and administration (post-iteration)
+
+The demo seed was removed. The control plane now boots with four persisted accounts — one admin
+and three members — and no jobs.
+
+- **Storage:** `internal/auth` persists salted PBKDF2 hashes in `var/accounts.json` (0600). The
+  one-time plaintext report is written to `var/bootstrap-credentials.txt` and never committed.
+- **Sessions:** 32-byte bearer tokens, in-memory, 12-hour TTL; logout, disable, password reset and
+  delete all revoke tokens.
+- **Authorization:** every `/v1` route except health and login requires a token. Members can only
+  see projects where they are listed; admins see every project. The SSE stream and event list are
+  filtered by project membership.
+- **Admin API:** `GET/POST /v1/admin/users`, `PATCH/DELETE /v1/admin/users/{username}` and
+  `POST /v1/admin/users/{username}/reset-password`. Creating an account provisions an empty
+  workspace with 100 starting credits.
+- **Admin console:** dedicated tab for the user directory (create, role, disable/enable, reset,
+  delete with confirmation and one-time password display), plus the existing inventory, session
+  and provider pool view.
+- **Frontend:** login screen, stored session, automatic 401 sign-out, role-aware navigation and
+  account menu.
