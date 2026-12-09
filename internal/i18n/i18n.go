@@ -316,6 +316,13 @@ func Default() *Bundle {
 		{"invalid_json", "请求体不是合法 JSON", "The request body is not valid JSON"},
 		{"not_found", "资源不存在", "Resource not found"},
 		{"internal", "服务器内部错误", "Internal server error"},
+		{"unauthorized", "请先登录", "Please sign in first"},
+		{"forbidden", "没有访问该资源的权限", "You do not have access to this resource"},
+		{"invalid_credentials", "用户名或密码错误", "Incorrect username or password"},
+		{"username_taken", "用户名已被占用", "That username is already taken"},
+		{"last_admin", "不能停用或删除最后一个管理员", "The last active admin cannot be disabled or removed"},
+		{"cannot_disable_self", "不能停用当前登录的管理员账号", "You cannot disable the account you are signed in with"},
+		{"cannot_delete_self", "不能删除当前登录的管理员账号", "You cannot delete the account you are signed in with"},
 	} {
 		add("error."+entry.code+".message", entry.zh, entry.en)
 	}
@@ -335,6 +342,7 @@ func Default() *Bundle {
 		{"not_preemptible", "提交时启用 allowPreemption 或使用 opportunistic 档位", "Enable allowPreemption or use the opportunistic tier"},
 		{"checkpoint_failed", "稍后重试，或等待下一次自动保存", "Retry later, or wait for the next automatic checkpoint"},
 		{"session_missing", "刷新任务状态；若持续出现，请重试任务", "Refresh the job; retry the job if it persists"},
+		{"invalid_credentials", "检查用户名和密码，或联系管理员重置密码", "Check the username and password, or ask an admin to reset it"},
 	} {
 		add("error."+entry.code+".action", entry.zh, entry.en)
 	}
