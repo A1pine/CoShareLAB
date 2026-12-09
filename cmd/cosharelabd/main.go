@@ -25,6 +25,7 @@ import (
 	"github.com/cosharelab/cosharelab/internal/domain"
 	"github.com/cosharelab/cosharelab/internal/ledger"
 	"github.com/cosharelab/cosharelab/internal/provider"
+	"github.com/cosharelab/cosharelab/internal/proxy"
 	"github.com/cosharelab/cosharelab/internal/scheduler"
 	"github.com/cosharelab/cosharelab/internal/store"
 )
@@ -143,13 +144,15 @@ func main() {
 		}
 	}
 	colab := colabauth.New(colabConfig, adapter)
+	proxyPool := proxy.New(proxy.Config{IPInfoURL: os.Getenv("PROXY_IPINFO_URL")})
 	logger.Info("colab authentication", "oauth", colab.Configured(), "devMode", colab.DevMode(),
 		"redirect", colab.RedirectURL())
 
 	server := &http.Server{
 		Addr: *addr,
 		Handler: api.New(api.Config{
-			Service: svc, Auth: accounts, Colab: colab, StaticDir: *staticDir, Logger: logger,
+			Service: svc, Auth: accounts, Colab: colab, Proxy: proxyPool,
+			StaticDir: *staticDir, Logger: logger,
 		}).Handler(),
 		ReadHeaderTimeout: 5 * time.Second,
 	}
