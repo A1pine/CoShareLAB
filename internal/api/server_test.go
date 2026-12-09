@@ -19,6 +19,7 @@ import (
 	"github.com/cosharelab/cosharelab/internal/domain"
 	"github.com/cosharelab/cosharelab/internal/ledger"
 	"github.com/cosharelab/cosharelab/internal/provider"
+	"github.com/cosharelab/cosharelab/internal/proxy"
 	"github.com/cosharelab/cosharelab/internal/scheduler"
 	"github.com/cosharelab/cosharelab/internal/store"
 )
@@ -77,8 +78,9 @@ func newServer(t *testing.T) *httptest.Server {
 	colab := colabauth.New(colabauth.Config{
 		DevMode: true, ConsoleURL: "http://console.test/admin",
 	}, adapter)
+	proxyPool := proxy.New(proxy.Config{Checker: staticChecker{}})
 	server := httptest.NewServer(api.New(api.Config{
-		Service: svc, Auth: accounts, Colab: colab,
+		Service: svc, Auth: accounts, Colab: colab, Proxy: proxyPool,
 	}).Handler())
 	t.Cleanup(server.Close)
 
@@ -1046,5 +1048,71 @@ func TestAdminColabDevAuthentication(t *testing.T) {
 	if code, _ := postJSONAs(t, server.URL+"/v1/admin/colab/dev-connect", admin,
 		map[string]any{"email": "not-an-email"}); code != 400 {
 		t.Fatalf("invalid email = %d", code)
+	}
+}
+
+type staticChecker struct{}
+
+func (staticChecker) Check(context.Context, string) (proxy.Probe, error) {
+	return proxy.Probe{IP: "198.51.100.7", Country: "JP", City: "Tokyo", Org: "Example Network"}, nil
+}
+
+func TestAdminProxyPoolAndAccountAssignment(t *testing.T) {
+	server := newServer(t)
+	admin := env.tokens["admin"]
+
+	if code := getJSONAs(t, server.URL+"/v1/admin/proxies", env.tokens["lin"], nil); code != 403 {
+		t.Fatalf("member proxies = %d", code)
+	}
+	code, raw := postJSONAs(t, server.URL+"/v1/admin/proxies", admin,
+		map[string]any{"label": "Tokyo", "url": "socks5://alice:hunter2@127.0.0.1:1080"})
+	if code != 201 {
+		t.Fatalf("add proxy = %d %s", code, raw)
+	}
+	var item proxy.Proxy
+	_ = json.Unmarshal(raw, &item)
+	if item.Scheme != "socks5" || strings.Contains(item.Endpoint, "secret") {
+		t.Fatalf("proxy = %+v", item)
+	}
+
+	code, raw = doJSON(t, http.MethodPost, server.URL+"/v1/admin/proxies/"+item.ID+"/test", admin, nil, nil)
+	if code != 200 {
+		t.Fatalf("test proxy = %d %s", code, raw)
+	}
+	_ = json.Unmarshal(raw, &item)
+	if item.IP != "198.51.100.7" || item.Status != proxy.StatusHealthy {
+		t.Fatalf("probed = %+v", item)
+	}
+
+	var status struct {
+		Proxies []proxy.Proxy `json:"proxies"`
+		Summary proxy.Summary `json:"summary"`
+	}
+	if code := getJSONAs(t, server.URL+"/v1/admin/proxies", admin, &status); code != 200 ||
+		len(status.Proxies) != 1 || status.Summary.Healthy != 1 {
+		t.Fatalf("proxy list = %d %+v", code, status)
+	}
+
+	code, raw = postJSONAs(t, server.URL+"/v1/admin/colab/dev-connect", admin,
+		map[string]any{"email": "proxy@example.com", "label": "Proxied", "proxyId": item.ID})
+	if code != 201 {
+		t.Fatalf("dev connect = %d %s", code, raw)
+	}
+	var account colabauth.Account
+	_ = json.Unmarshal(raw, &account)
+	if account.ProxyID != item.ID {
+		t.Fatalf("account proxy = %+v", account)
+	}
+
+	if code, _ := doJSON(t, http.MethodDelete, server.URL+"/v1/admin/proxies/"+item.ID, admin, nil, nil); code != 409 {
+		t.Fatalf("delete in-use proxy = %d", code)
+	}
+	if code, _ := doJSON(t, http.MethodPut,
+		server.URL+"/v1/admin/colab/accounts/"+account.ID+"/proxy", admin,
+		map[string]any{"proxyId": ""}, nil); code != 200 {
+		t.Fatalf("clear proxy = %d", code)
+	}
+	if code, _ := doJSON(t, http.MethodDelete, server.URL+"/v1/admin/proxies/"+item.ID, admin, nil, nil); code != 204 {
+		t.Fatalf("delete proxy = %d", code)
 	}
 }

@@ -345,6 +345,10 @@ func Default() *Bundle {
 		{"colab_invalid_input", "请输入有效的 Google 账号邮箱", "Enter a valid Google account email"},
 		{"colab_busy", "该账号仍有运行中的会话，先停止任务再断开", "The account still has live sessions; stop jobs before disconnecting"},
 		{"colab_oauth_failed", "Google 授权失败或已过期，请重试", "Google authorization failed or expired; try again"},
+		{"proxy_invalid", "代理地址无效，请使用 socks5://、socks5h://、http:// 或 https://", "Invalid proxy URL; use socks5://, socks5h://, http:// or https://"},
+		{"proxy_not_found", "代理不存在", "Proxy not found"},
+		{"proxy_unavailable", "代理池未启用", "The proxy pool is not available"},
+		{"proxy_in_use", "代理仍被 Colab 账号使用，先解除绑定再删除", "The proxy is still assigned to a Colab account"},
 	} {
 		add("error."+entry.code+".message", entry.zh, entry.en)
 	}
@@ -383,6 +387,8 @@ func Default() *Bundle {
 		{"credit_insufficient", "只能扣减可用积分", "Only available credits can be withdrawn"},
 		{"colab_not_configured", "配置 COLAB_OAUTH_CLIENT_ID 后重启，或使用本地模拟连接", "Set COLAB_OAUTH_CLIENT_ID and restart, or use a local simulated connection"},
 		{"colab_oauth_failed", "重新点击连接并完成 Google 授权", "Click connect again and finish Google authorization"},
+		{"proxy_invalid", "示例：socks5://user:***@host:1080", "Example: socks5://user:***@host:1080"},
+		{"proxy_in_use", "在 Colab 鉴权页把账号代理改为空或切换其他代理", "Clear or change the account proxy on the Colab auth page"},
 		{"colab_busy", "等待会话释放后再断开", "Wait for the session to be released"},
 	} {
 		add("error."+entry.code+".action", entry.zh, entry.en)

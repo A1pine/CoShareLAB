@@ -24,6 +24,7 @@ import (
 	"github.com/cosharelab/cosharelab/internal/domain"
 	"github.com/cosharelab/cosharelab/internal/i18n"
 	"github.com/cosharelab/cosharelab/internal/ledger"
+	"github.com/cosharelab/cosharelab/internal/proxy"
 )
 
 // Config wires the HTTP server.
@@ -31,6 +32,7 @@ type Config struct {
 	Service       *app.Service
 	Auth          *auth.Service
 	Colab         *colabauth.Service
+	Proxy         *proxy.Manager
 	StaticDir     string
 	AllowedOrigin string
 	Logger        *slog.Logger
@@ -41,6 +43,7 @@ type Server struct {
 	svc    *app.Service
 	auth   *auth.Service
 	colab  *colabauth.Service
+	proxy  *proxy.Manager
 	mux    *http.ServeMux
 	static string
 	origin string
@@ -59,8 +62,8 @@ func New(cfg Config) *Server {
 	if origin == "" {
 		origin = "*"
 	}
-	s := &Server{svc: cfg.Service, auth: cfg.Auth, colab: cfg.Colab, mux: http.NewServeMux(),
-		static: cfg.StaticDir, origin: origin, logger: logger}
+	s := &Server{svc: cfg.Service, auth: cfg.Auth, colab: cfg.Colab, proxy: cfg.Proxy,
+		mux: http.NewServeMux(), static: cfg.StaticDir, origin: origin, logger: logger}
 	s.routes()
 	return s
 }
@@ -115,6 +118,11 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("POST /v1/admin/colab/dev-connect", s.handleAdminColabDevConnect)
 	s.mux.HandleFunc("POST /v1/admin/colab/accounts/{id}/probe", s.handleAdminColabProbe)
 	s.mux.HandleFunc("DELETE /v1/admin/colab/accounts/{id}", s.handleAdminColabDisconnect)
+	s.mux.HandleFunc("PUT /v1/admin/colab/accounts/{id}/proxy", s.handleAdminColabAssignProxy)
+	s.mux.HandleFunc("GET /v1/admin/proxies", s.handleAdminProxies)
+	s.mux.HandleFunc("POST /v1/admin/proxies", s.handleAdminAddProxy)
+	s.mux.HandleFunc("POST /v1/admin/proxies/{id}/test", s.handleAdminTestProxy)
+	s.mux.HandleFunc("DELETE /v1/admin/proxies/{id}", s.handleAdminDeleteProxy)
 
 	if s.static != "" {
 		if info, err := os.Stat(s.static); err == nil && info.IsDir() {
@@ -967,9 +975,10 @@ func (s *Server) handleAdminColabDevConnect(w http.ResponseWriter, r *http.Reque
 		return
 	}
 	var request struct {
-		Email  string `json:"email"`
-		Label  string `json:"label"`
-		Region string `json:"region"`
+		Email   string `json:"email"`
+		Label   string `json:"label"`
+		Region  string `json:"region"`
+		ProxyID string `json:"proxyId"`
 	}
 	if err := decodeJSON(r, &request); err != nil {
 		writeError(w, http.StatusBadRequest, "invalid_json",
@@ -980,6 +989,18 @@ func (s *Server) handleAdminColabDevConnect(w http.ResponseWriter, r *http.Reque
 	if err != nil {
 		s.writeError(w, r, err)
 		return
+	}
+	if strings.TrimSpace(request.ProxyID) != "" {
+		if s.proxy == nil || !s.proxy.Has(request.ProxyID) {
+			writeError(w, http.StatusBadRequest, "proxy_not_found",
+				s.svc.Translate(localeOf(r), "error.proxy_not_found.message", nil), "")
+			return
+		}
+		account, err = s.colab.AssignProxy(account.ID, request.ProxyID)
+		if err != nil {
+			s.writeError(w, r, err)
+			return
+		}
 	}
 	writeJSON(w, http.StatusCreated, account)
 }
@@ -1001,6 +1022,123 @@ func (s *Server) handleAdminColabDisconnect(w http.ResponseWriter, r *http.Reque
 		return
 	}
 	if err := s.colab.Disconnect(r.PathValue("id")); err != nil {
+		s.writeError(w, r, err)
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
+
+func (s *Server) handleAdminColabAssignProxy(w http.ResponseWriter, r *http.Request) {
+	if _, ok := s.requireAdmin(w, r); !ok || !s.colabConfigured(w, r) {
+		return
+	}
+	if s.proxy == nil {
+		writeError(w, http.StatusServiceUnavailable, "proxy_unavailable",
+			s.svc.Translate(localeOf(r), "error.proxy_unavailable.message", nil), "")
+		return
+	}
+	var request struct {
+		ProxyID string `json:"proxyId"`
+	}
+	if err := decodeJSON(r, &request); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid_json",
+			s.svc.Translate(localeOf(r), "error.invalid_json.message", nil), "")
+		return
+	}
+	proxyID := strings.TrimSpace(request.ProxyID)
+	if proxyID != "" && !s.proxy.Has(proxyID) {
+		writeError(w, http.StatusNotFound, "proxy_not_found",
+			s.svc.Translate(localeOf(r), "error.proxy_not_found.message", nil), "")
+		return
+	}
+	account, err := s.colab.AssignProxy(r.PathValue("id"), proxyID)
+	if err != nil {
+		s.writeError(w, r, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, account)
+}
+
+// ---- admin: proxy pool ---------------------------------------------------
+
+func (s *Server) handleAdminProxies(w http.ResponseWriter, r *http.Request) {
+	if _, ok := s.requireAdmin(w, r); !ok {
+		return
+	}
+	if s.proxy == nil {
+		writeJSON(w, http.StatusOK, map[string]any{
+			"proxies": []proxy.Proxy{}, "summary": proxy.Summary{},
+		})
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"proxies": s.proxy.List(), "summary": s.proxy.Summary(),
+	})
+}
+
+func (s *Server) handleAdminAddProxy(w http.ResponseWriter, r *http.Request) {
+	if _, ok := s.requireAdmin(w, r); !ok {
+		return
+	}
+	if s.proxy == nil {
+		writeError(w, http.StatusServiceUnavailable, "proxy_unavailable",
+			s.svc.Translate(localeOf(r), "error.proxy_unavailable.message", nil), "")
+		return
+	}
+	var request struct {
+		Label string `json:"label"`
+		URL   string `json:"url"`
+	}
+	if err := decodeJSON(r, &request); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid_json",
+			s.svc.Translate(localeOf(r), "error.invalid_json.message", nil), "")
+		return
+	}
+	item, err := s.proxy.Add(request.Label, request.URL)
+	if err != nil {
+		s.writeError(w, r, err)
+		return
+	}
+	writeJSON(w, http.StatusCreated, item)
+}
+
+func (s *Server) handleAdminTestProxy(w http.ResponseWriter, r *http.Request) {
+	if _, ok := s.requireAdmin(w, r); !ok {
+		return
+	}
+	if s.proxy == nil {
+		writeError(w, http.StatusServiceUnavailable, "proxy_unavailable",
+			s.svc.Translate(localeOf(r), "error.proxy_unavailable.message", nil), "")
+		return
+	}
+	item, err := s.proxy.Test(r.Context(), r.PathValue("id"))
+	if err != nil {
+		s.writeError(w, r, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, item)
+}
+
+func (s *Server) handleAdminDeleteProxy(w http.ResponseWriter, r *http.Request) {
+	if _, ok := s.requireAdmin(w, r); !ok {
+		return
+	}
+	if s.proxy == nil {
+		writeError(w, http.StatusServiceUnavailable, "proxy_unavailable",
+			s.svc.Translate(localeOf(r), "error.proxy_unavailable.message", nil), "")
+		return
+	}
+	id := r.PathValue("id")
+	if s.colab != nil {
+		for _, account := range s.colab.Accounts() {
+			if account.ProxyID == id {
+				writeError(w, http.StatusConflict, "proxy_in_use",
+					s.svc.Translate(localeOf(r), "error.proxy_in_use.message", nil), "")
+				return
+			}
+		}
+	}
+	if err := s.proxy.Delete(id); err != nil {
 		s.writeError(w, r, err)
 		return
 	}
@@ -1169,6 +1307,12 @@ func (s *Server) writeError(w http.ResponseWriter, r *http.Request, err error) {
 	case errors.Is(err, colabauth.ErrOAuth), errors.Is(err, colabauth.ErrInvalidState):
 		writeError(w, http.StatusBadGateway, "colab_oauth_failed",
 			s.svc.Translate(locale, "error.colab_oauth_failed.message", nil), "")
+	case errors.Is(err, proxy.ErrInvalidProxy):
+		writeError(w, http.StatusBadRequest, "proxy_invalid",
+			s.svc.Translate(locale, "error.proxy_invalid.message", nil), "")
+	case errors.Is(err, proxy.ErrNotFound):
+		writeError(w, http.StatusNotFound, "proxy_not_found",
+			s.svc.Translate(locale, "error.proxy_not_found.message", nil), "")
 	case errors.Is(err, app.ErrForbidden):
 		writeError(w, http.StatusForbidden, "forbidden",
 			s.svc.Translate(locale, "error.project_forbidden.message", nil), "")
