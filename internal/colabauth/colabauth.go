@@ -50,6 +50,7 @@ type Account struct {
 	Region         string     `json:"region"`
 	Mode           string     `json:"mode"` // oauth | simulated
 	Status         string     `json:"status"`
+	ProxyID        string     `json:"proxyId,omitempty"`
 	Scopes         []string   `json:"scopes,omitempty"`
 	ConnectedAt    time.Time  `json:"connectedAt"`
 	LastProbeAt    *time.Time `json:"lastProbeAt,omitempty"`
@@ -364,6 +365,18 @@ func (s *Service) DevConnect(_ context.Context, email, label, region string) (Ac
 	public := existing.Account
 	s.mu.Unlock()
 	return public, nil
+}
+
+// AssignProxy binds (or clears) the egress proxy used by this account.
+func (s *Service) AssignProxy(id, proxyID string) (Account, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	item, ok := s.accounts[id]
+	if !ok {
+		return Account{}, fmt.Errorf("colabauth: account %q not found", id)
+	}
+	item.ProxyID = strings.TrimSpace(proxyID)
+	return item.Account, nil
 }
 
 // Probe refreshes the external credit balance and returns the account.
