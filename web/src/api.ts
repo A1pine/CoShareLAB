@@ -3,9 +3,25 @@
 export type Lang = "zh" | "en";
 
 let activeLang: Lang = "zh";
+let authToken: string | null = null;
 
 export function setApiLang(lang: Lang) {
   activeLang = lang;
+}
+
+export function setAuthToken(token: string | null) {
+  authToken = token;
+}
+
+export type Role = "admin" | "member";
+
+export interface User {
+  id: string;
+  username: string;
+  displayName: string;
+  role: Role;
+  disabled: boolean;
+  createdAt: string;
 }
 
 export interface BilingualText {
@@ -350,11 +366,15 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
     headers: {
       "Content-Type": "application/json",
       "Accept-Language": activeLang,
+      ...(authToken ? { Authorization: `Bearer ${authToken}` } : {}),
       ...(init?.headers ?? {}),
     },
   });
   const text = await response.text();
   const payload = text ? JSON.parse(text) : null;
+  if (response.status === 401 && path !== "/v1/auth/login") {
+    window.dispatchEvent(new Event("cosharelab:unauthorized"));
+  }
   if (!response.ok) {
     const error = payload?.error ?? {};
     throw new ApiError(
@@ -403,6 +423,42 @@ export type ActionName =
   | "preempt";
 
 export const api = {
+  login(username: string, password: string) {
+    return request<{ token: string; user: User }>("/v1/auth/login", {
+      method: "POST",
+      body: JSON.stringify({ username, password }),
+    });
+  },
+  logout() {
+    return request<null>("/v1/auth/logout", { method: "POST" });
+  },
+  me() {
+    return request<{ user: User }>("/v1/auth/me");
+  },
+  adminUsers() {
+    return request<{ users: User[] }>("/v1/admin/users");
+  },
+  adminCreateUser(payload: { username: string; displayName: string; role: Role }) {
+    return request<{ user: User; password: string }>("/v1/admin/users", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    });
+  },
+  adminUpdateUser(username: string, payload: { role?: Role; disabled?: boolean }) {
+    return request<{ user: User }>(`/v1/admin/users/${encodeURIComponent(username)}`, {
+      method: "PATCH",
+      body: JSON.stringify(payload),
+    });
+  },
+  adminResetPassword(username: string) {
+    return request<{ password: string }>(
+      `/v1/admin/users/${encodeURIComponent(username)}/reset-password`,
+      { method: "POST" },
+    );
+  },
+  adminDeleteUser(username: string) {
+    return request<null>(`/v1/admin/users/${encodeURIComponent(username)}`, { method: "DELETE" });
+  },
   overview(projectId: string) {
     return request<Overview>(`/v1/overview?project_id=${encodeURIComponent(projectId)}`);
   },

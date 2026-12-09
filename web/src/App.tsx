@@ -1,10 +1,12 @@
 import { useEffect, useMemo, useState } from "react";
-import { api, type Project } from "./api";
-import { Chip } from "./components";
+import { api, type Project, type User } from "./api";
+import { useAuth } from "./auth";
+import { Chip, LoadingState } from "./components";
 import { formatClock } from "./format";
 import { usePolling } from "./hooks";
 import { useI18n } from "./i18n";
 import { Link, useRoute } from "./router";
+import { Login } from "./pages/Login";
 import { Workbench } from "./pages/Workbench";
 import { Submit } from "./pages/Submit";
 import { Queue } from "./pages/Queue";
@@ -23,20 +25,36 @@ const NAV = [
   { path: "/projects", key: "nav.projects", index: "05" },
   { path: "/ledger", key: "nav.ledger", index: "06" },
   { path: "/resources", key: "nav.resources", index: "07" },
-  { path: "/admin", key: "nav.admin", index: "08" },
+  { path: "/admin", key: "nav.admin", index: "08", adminOnly: true },
 ];
 
 const PROJECT_KEY = "cosharelab.project";
 
 export function App() {
+  const { user, ready } = useAuth();
+  if (!ready) {
+    return (
+      <div className="boot">
+        <LoadingState />
+      </div>
+    );
+  }
+  if (!user) {
+    return <Login />;
+  }
+  return <Console user={user} />;
+}
+
+function Console({ user }: { user: User }) {
   const { t, lang, setLang } = useI18n();
+  const { logout } = useAuth();
   const route = useRoute();
-  const projectsState = usePolling(api.projects, [lang], 15000);
+  const projectsState = usePolling(api.projects, [lang, user.username], 15000);
   const projects = projectsState.data?.projects ?? [];
   const [projectId, setProjectId] = useState(() => localStorage.getItem(PROJECT_KEY) ?? "");
 
   useEffect(() => {
-    if (!projectId && projects.length > 0) {
+    if ((!projectId || !projects.some((project) => project.id === projectId)) && projects.length > 0) {
       setProjectId(projects[0].id);
     }
   }, [projectId, projects]);
@@ -53,6 +71,16 @@ export function App() {
 
   const page = useMemo(() => {
     const path = route.path;
+    if (path === "/admin" && user.role !== "admin") {
+      return (
+        <div className="page">
+          <div className="error-panel" role="alert">
+            <strong>{t("errors.forbidden")}</strong>
+            <p>{t("errors.forbiddenHint")}</p>
+          </div>
+        </div>
+      );
+    }
     if (path === "/") return <Workbench projectId={activeProjectId} navigate={route.navigate} />;
     if (path === "/submit") return <Submit projectId={activeProjectId} navigate={route.navigate} />;
     if (path === "/queue") return <Queue projectId={activeProjectId} navigate={route.navigate} />;
@@ -63,13 +91,15 @@ export function App() {
     if (path === "/projects") return <Projects projectId={activeProjectId} onSelect={setProjectId} />;
     if (path === "/ledger") return <Ledger projectId={activeProjectId} navigate={route.navigate} />;
     if (path === "/resources") return <Resources />;
-    if (path === "/admin") return <Admin />;
+    if (path === "/admin" && user.role === "admin") return <Admin />;
     return (
       <div className="page">
         <p className="empty">404 · {path}</p>
       </div>
     );
-  }, [route.path, activeProjectId]);
+  }, [route.path, activeProjectId, user.role, t]);
+
+  const nav = NAV.filter((item) => !item.adminOnly || user.role === "admin");
 
   return (
     <div className="shell">
@@ -83,7 +113,7 @@ export function App() {
         </Link>
 
         <nav className="nav" aria-label="Primary">
-          {NAV.map((item) => {
+          {nav.map((item) => {
             const active = item.path === "/" ? route.path === "/" : route.path.startsWith(item.path);
             return (
               <Link
@@ -137,9 +167,16 @@ export function App() {
             <Chip tone={projectsState.error ? "bad" : "live"} dot>
               {projectsState.error ? t("header.offline") : t("header.live")}
             </Chip>
-            <span className="topbar__clock" title={t("workbench.tick", { n: "—" })}>
-              {formatClock(new Date().toISOString(), lang)}
-            </span>
+            <span className="topbar__clock">{formatClock(new Date().toISOString(), lang)}</span>
+            <div className="account">
+              <span className="account__name">{user.displayName}</span>
+              <span className="account__meta">
+                @{user.username} · {t(`role.${user.role}`)}
+              </span>
+              <button type="button" className="account__logout" onClick={() => void logout()}>
+                {t("header.signOut")}
+              </button>
+            </div>
             <div className="lang" role="group" aria-label={t("header.lang")}>
               <button
                 type="button"
@@ -162,7 +199,7 @@ export function App() {
         <main className="content" key={lang}>
           {projectsState.loading && projects.length === 0 ? (
             <div className="page">
-              <div className="loading">{t("common.loading")}</div>
+              <LoadingState />
             </div>
           ) : (
             page
