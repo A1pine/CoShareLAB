@@ -12,10 +12,18 @@ import { api, setAuthToken, type User } from "./api";
 const TOKEN_KEY = "cosharelab.token";
 const USER_KEY = "cosharelab.user";
 
+interface RegisterPayload {
+  username: string;
+  displayName: string;
+  password: string;
+  inviteCode: string;
+}
+
 interface AuthContextValue {
   user: User | null;
   ready: boolean;
   login: (username: string, password: string) => Promise<void>;
+  register: (payload: RegisterPayload) => Promise<void>;
   logout: () => Promise<void>;
 }
 
@@ -84,15 +92,24 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     return () => window.removeEventListener("cosharelab:unauthorized", onUnauthorized);
   }, [clear]);
 
+  const adopt = useCallback((token: string, user: User) => {
+    setAuthToken(token);
+    setToken(token);
+    setUser(user);
+    setReady(true);
+    localStorage.setItem(TOKEN_KEY, token);
+    localStorage.setItem(USER_KEY, JSON.stringify(user));
+  }, []);
+
   const login = useCallback(async (username: string, password: string) => {
     const response = await api.login(username, password);
-    setAuthToken(response.token);
-    setToken(response.token);
-    setUser(response.user);
-    setReady(true);
-    localStorage.setItem(TOKEN_KEY, response.token);
-    localStorage.setItem(USER_KEY, JSON.stringify(response.user));
-  }, []);
+    adopt(response.token, response.user);
+  }, [adopt]);
+
+  const register = useCallback(async (payload: RegisterPayload) => {
+    const response = await api.register(payload);
+    adopt(response.token, response.user);
+  }, [adopt]);
 
   const logout = useCallback(async () => {
     try {
@@ -104,8 +121,8 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   }, [clear]);
 
   const value = useMemo(
-    () => ({ user, ready, login, logout }),
-    [user, ready, login, logout],
+    () => ({ user, ready, login, register, logout }),
+    [user, ready, login, register, logout],
   );
   return <AuthContext.Provider value={value}>{children}</AuthContext.Provider>;
 }

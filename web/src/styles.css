@@ -2649,3 +2649,24 @@ p {
     overflow-x: auto;
   }
 }
+
+.login__switch {
+  text-align: center;
+  font-size: 11.5px;
+  color: var(--ink-3);
+  min-height: 18px;
+}
+
+.login__switch button {
+  background: none;
+  border: 0;
+  padding: 0;
+  color: var(--copper);
+  font: inherit;
+  cursor: pointer;
+  border-bottom: 1px solid transparent;
+}
+
+.login__switch button:hover {
+  border-color: var(--copper);
+}

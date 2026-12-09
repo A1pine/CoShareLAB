@@ -24,6 +24,19 @@ export interface User {
   createdAt: string;
 }
 
+export interface Invite {
+  id: string;
+  codeHint: string;
+  note?: string;
+  createdBy: string;
+  createdAt: string;
+  expiresAt?: string;
+  maxUses: number;
+  uses: number;
+  revoked: boolean;
+  lastUsedAt?: string;
+}
+
 export interface BilingualText {
   zh: string;
   en: string;
@@ -423,10 +436,24 @@ export type ActionName =
   | "preempt";
 
 export const api = {
+  authConfig() {
+    return request<{ registrationEnabled: boolean; inviteRequired: boolean }>("/v1/auth/config");
+  },
   login(username: string, password: string) {
     return request<{ token: string; user: User }>("/v1/auth/login", {
       method: "POST",
       body: JSON.stringify({ username, password }),
+    });
+  },
+  register(payload: {
+    username: string;
+    displayName: string;
+    password: string;
+    inviteCode: string;
+  }) {
+    return request<{ token: string; user: User }>("/v1/auth/register", {
+      method: "POST",
+      body: JSON.stringify(payload),
     });
   },
   logout() {
@@ -458,6 +485,18 @@ export const api = {
   },
   adminDeleteUser(username: string) {
     return request<null>(`/v1/admin/users/${encodeURIComponent(username)}`, { method: "DELETE" });
+  },
+  adminInvites() {
+    return request<{ invites: Invite[] }>("/v1/admin/invites");
+  },
+  adminCreateInvite(payload: { maxUses: number; expiresInHours: number; note: string }) {
+    return request<{ invite: Invite; code: string }>("/v1/admin/invites", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    });
+  },
+  adminRevokeInvite(id: string) {
+    return request<null>(`/v1/admin/invites/${encodeURIComponent(id)}/revoke`, { method: "POST" });
   },
   overview(projectId: string) {
     return request<Overview>(`/v1/overview?project_id=${encodeURIComponent(projectId)}`);

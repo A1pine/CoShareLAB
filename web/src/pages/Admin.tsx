@@ -1,12 +1,12 @@
 import { useState, type FormEvent } from "react";
-import { ApiError, api, type Role, type User } from "../api";
+import { ApiError, api, type Invite, type Role, type User } from "../api";
 import { useAuth } from "../auth";
 import { Button, Chip, EmptyState, ErrorState, LoadingState, PageHeader, Panel, Stat } from "../components";
 import { formatCredits, formatDateTime } from "../format";
 import { usePolling } from "../hooks";
 import { useI18n } from "../i18n";
 
-type Tab = "users" | "platform";
+type Tab = "users" | "invites" | "platform";
 
 export function Admin() {
   const { t } = useI18n();
@@ -34,6 +34,15 @@ export function Admin() {
         <button
           type="button"
           role="tab"
+          aria-selected={tab === "invites"}
+          className={`filters__item ${tab === "invites" ? "is-active" : ""}`}
+          onClick={() => setTab("invites")}
+        >
+          {t("admin.tabs.invites")}
+        </button>
+        <button
+          type="button"
+          role="tab"
           aria-selected={tab === "platform"}
           className={`filters__item ${tab === "platform" ? "is-active" : ""}`}
           onClick={() => setTab("platform")}
@@ -41,7 +50,14 @@ export function Admin() {
           {t("admin.tabs.platform")}
         </button>
       </div>
-      {current && (tab === "users" ? <UsersPanel current={current} /> : <PlatformPanel />)}
+      {current &&
+        (tab === "users" ? (
+          <UsersPanel current={current} />
+        ) : tab === "invites" ? (
+          <InvitesPanel />
+        ) : (
+          <PlatformPanel />
+        ))}
     </div>
   );
 }
@@ -253,6 +269,182 @@ function UsersPanel({ current }: { current: User }) {
           </table>
         )}
         <p className="panel__aside">{t("admin.users.deleteHint")}</p>
+      </Panel>
+    </div>
+  );
+}
+
+
+function InvitesPanel() {
+  const { t, lang } = useI18n();
+  const state = usePolling(api.adminInvites, [lang], 5000);
+  const [secret, setSecret] = useState<{ hint: string; code: string } | null>(null);
+  const [busy, setBusy] = useState<string | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const [confirmRevoke, setConfirmRevoke] = useState<string | null>(null);
+  const [draft, setDraft] = useState({ maxUses: 1, expiresInHours: 168, note: "" });
+
+  const run = async (key: string, action: () => Promise<void>) => {
+    setBusy(key);
+    setError(null);
+    try {
+      await action();
+    } catch (cause) {
+      if (cause instanceof ApiError) {
+        setError(cause.action ? `${cause.message} · ${cause.action}` : cause.message);
+      } else {
+        setError(cause instanceof Error ? cause.message : String(cause));
+      }
+    } finally {
+      setBusy(null);
+    }
+  };
+
+  const create = async (event: FormEvent) => {
+    event.preventDefault();
+    await run("create", async () => {
+      const response = await api.adminCreateInvite(draft);
+      setSecret({ hint: response.invite.codeHint, code: response.code });
+      state.reload();
+    });
+  };
+
+  const revoke = (invite: Invite) =>
+    run(`revoke:${invite.id}`, async () => {
+      await api.adminRevokeInvite(invite.id);
+      setConfirmRevoke(null);
+      state.reload();
+    });
+
+  const status = (invite: Invite): { key: string; tone: "live" | "bad" | "warm" | "quiet" } => {
+    if (invite.revoked) return { key: "admin.invites.revoked", tone: "bad" };
+    if (invite.expiresAt && new Date(invite.expiresAt).getTime() <= Date.now()) {
+      return { key: "admin.invites.expired", tone: "warm" };
+    }
+    if (invite.maxUses > 0 && invite.uses >= invite.maxUses) {
+      return { key: "admin.invites.exhausted", tone: "quiet" };
+    }
+    return { key: "admin.invites.active", tone: "live" };
+  };
+
+  if (state.error && !state.data) return <ErrorState message={state.error} onRetry={state.reload} />;
+  if (!state.data) return <LoadingState />;
+
+  return (
+    <div className="admin-stack">
+      {secret && (
+        <div className="secret" role="status">
+          <div>
+            <span className="secret__label">{t("admin.invites.code")}</span>
+            <strong className="secret__value mono">{secret.code}</strong>
+            <span className="secret__user mono">{secret.hint}</span>
+          </div>
+          <p>{t("admin.invites.codeOnce")}</p>
+          <Button size="sm" onClick={() => setSecret(null)}>
+            {t("admin.invites.dismiss")}
+          </Button>
+        </div>
+      )}
+
+      {error && (
+        <p className="inline-error" role="alert">
+          {t("admin.invites.error")}: {error}
+        </p>
+      )}
+
+      <Panel title={t("admin.invites.create")} subtitle={t("admin.invites.subtitle")}>
+        <form className="user-create" onSubmit={create}>
+          <label className="field">
+            <span className="field__label">{t("admin.invites.maxUses")}</span>
+            <input
+              className="input"
+              type="number"
+              min={1}
+              max={100}
+              value={draft.maxUses}
+              onChange={(event) => setDraft({ ...draft, maxUses: Number(event.target.value) })}
+            />
+          </label>
+          <label className="field">
+            <span className="field__label">{t("admin.invites.expiresHours")}</span>
+            <input
+              className="input"
+              type="number"
+              min={1}
+              max={2160}
+              value={draft.expiresInHours}
+              onChange={(event) => setDraft({ ...draft, expiresInHours: Number(event.target.value) })}
+            />
+          </label>
+          <label className="field">
+            <span className="field__label">{t("admin.invites.note")}</span>
+            <input
+              className="input"
+              value={draft.note}
+              placeholder={t("admin.invites.notePlaceholder")}
+              onChange={(event) => setDraft({ ...draft, note: event.target.value })}
+            />
+          </label>
+          <Button type="submit" variant="primary" loading={busy === "create"}>
+            {t("admin.invites.createAction")}
+          </Button>
+        </form>
+      </Panel>
+
+      <Panel title={t("admin.invites.title")} subtitle={t("admin.invites.subtitle")} className="table-panel">
+        {state.data.invites.length === 0 ? (
+          <EmptyState>{t("admin.invites.empty")}</EmptyState>
+        ) : (
+          <table className="data-table">
+            <thead>
+              <tr>
+                <th>{t("admin.invites.hint")}</th>
+                <th>{t("admin.invites.note")}</th>
+                <th className="is-numeric">{t("admin.invites.uses")}</th>
+                <th>{t("admin.invites.status")}</th>
+                <th>{t("admin.invites.createdBy")}</th>
+                <th>{t("admin.users.actions")}</th>
+              </tr>
+            </thead>
+            <tbody>
+              {state.data.invites.map((invite) => {
+                const state = status(invite);
+                return (
+                  <tr key={invite.id}>
+                    <td className="mono">{invite.codeHint}</td>
+                    <td className="table-meta">{invite.note || "—"}</td>
+                    <td className="is-numeric mono">
+                      {invite.uses} / {invite.maxUses > 0 ? invite.maxUses : "∞"}
+                    </td>
+                    <td><Chip tone={state.tone} dot>{t(state.key)}</Chip></td>
+                    <td>
+                      <span className="table-title">@{invite.createdBy}</span>
+                      <span className="table-meta">{formatDateTime(invite.createdAt, lang)}</span>
+                    </td>
+                    <td>
+                      {invite.revoked ? (
+                        <span className="table-meta">—</span>
+                      ) : confirmRevoke === invite.id ? (
+                        <div className="row-actions">
+                          <Button size="sm" variant="danger" onClick={() => revoke(invite)} loading={busy === `revoke:${invite.id}`}>
+                            {t("admin.invites.revokeConfirm")}
+                          </Button>
+                          <Button size="sm" onClick={() => setConfirmRevoke(null)}>
+                            {t("admin.invites.cancel")}
+                          </Button>
+                        </div>
+                      ) : (
+                        <Button size="sm" variant="danger" onClick={() => setConfirmRevoke(invite.id)}>
+                          {t("admin.invites.revoke")}
+                        </Button>
+                      )}
+                    </td>
+                  </tr>
+                );
+              })}
+            </tbody>
+          </table>
+        )}
       </Panel>
     </div>
   );
