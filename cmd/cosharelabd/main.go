@@ -21,6 +21,7 @@ import (
 	"github.com/cosharelab/cosharelab/internal/api"
 	"github.com/cosharelab/cosharelab/internal/app"
 	"github.com/cosharelab/cosharelab/internal/auth"
+	"github.com/cosharelab/cosharelab/internal/colabauth"
 	"github.com/cosharelab/cosharelab/internal/domain"
 	"github.com/cosharelab/cosharelab/internal/ledger"
 	"github.com/cosharelab/cosharelab/internal/provider"
@@ -37,6 +38,7 @@ func main() {
 	accountsPath := flag.String("accounts", "var/accounts.json", "account database (salted hashes)")
 	credentialsPath := flag.String("credentials", "var/bootstrap-credentials.txt", "one-time credential report for new accounts")
 	registration := flag.Bool("registration", true, "enable invite-based self-registration")
+	colabDev := flag.Bool("colab-dev", true, "allow clearly-labelled simulated Colab connections")
 	flag.Parse()
 
 	logger := slog.New(slog.NewTextHandler(os.Stdout, &slog.HandlerOptions{Level: slog.LevelInfo}))
@@ -120,10 +122,34 @@ func main() {
 		}
 	}()
 
+	colabConfig := colabauth.Config{
+		ClientID:     os.Getenv("COLAB_OAUTH_CLIENT_ID"),
+		ClientSecret: os.Getenv("COLAB_OAUTH_CLIENT_SECRET"),
+		RedirectURL:  os.Getenv("COLAB_OAUTH_REDIRECT_URL"),
+		ConsoleURL:   os.Getenv("COLAB_CONSOLE_URL"),
+		DevMode:      *colabDev,
+	}
+	if colabConfig.RedirectURL == "" {
+		colabConfig.RedirectURL = "http://127.0.0.1" + *addr + "/v1/admin/colab/callback"
+	}
+	if colabConfig.ConsoleURL == "" {
+		colabConfig.ConsoleURL = "http://localhost:5173/admin"
+	}
+	if scopes := os.Getenv("COLAB_OAUTH_SCOPES"); scopes != "" {
+		for _, scope := range strings.Split(scopes, ",") {
+			if trimmed := strings.TrimSpace(scope); trimmed != "" {
+				colabConfig.Scopes = append(colabConfig.Scopes, trimmed)
+			}
+		}
+	}
+	colab := colabauth.New(colabConfig, adapter)
+	logger.Info("colab authentication", "oauth", colab.Configured(), "devMode", colab.DevMode(),
+		"redirect", colab.RedirectURL())
+
 	server := &http.Server{
 		Addr: *addr,
 		Handler: api.New(api.Config{
-			Service: svc, Auth: accounts, StaticDir: *staticDir, Logger: logger,
+			Service: svc, Auth: accounts, Colab: colab, StaticDir: *staticDir, Logger: logger,
 		}).Handler(),
 		ReadHeaderTimeout: 5 * time.Second,
 	}
