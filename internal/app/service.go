@@ -461,6 +461,35 @@ func (s *Service) Grant(projectID string, amount float64, note string) error {
 	return err
 }
 
+// EnsureWorkspace creates a user's personal project once. It grants the
+// starting credits only when the wallet does not exist, so restarts are safe.
+func (s *Service) EnsureWorkspace(projectID, name, ownerID, displayName string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if _, ok := s.repo.Project(projectID); ok {
+		return nil
+	}
+	if displayName == "" {
+		displayName = ownerID
+	}
+	project := &domain.Project{
+		ID: projectID, TenantID: "tenant_default", Name: name,
+		OwnerID: ownerID, Members: []domain.Member{{UserID: ownerID, Name: displayName, Role: domain.RoleOwner}},
+		DailyCreditLimit: 100, ConcurrencyLimit: 2,
+		AllowedGPUs: []domain.GPUModel{domain.GPUT4, domain.GPUL4, domain.GPUA100, domain.GPUG4},
+		DefaultQOS:  domain.QOSStandard, RetentionDays: 7, CreatedAt: s.now(),
+	}
+	if err := s.repo.CreateProject(project); err != nil {
+		return err
+	}
+	if _, ok := s.ledger.Wallet(projectID); !ok {
+		if _, err := s.ledger.Grant(projectID, 100, "ledger.grant", s.now()); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 // CreateProject validates and stores a project.
 func (s *Service) CreateProject(project *domain.Project) error {
 	s.mu.Lock()

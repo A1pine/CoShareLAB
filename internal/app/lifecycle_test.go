@@ -551,3 +551,25 @@ func TestOrphanSessionIsReaped(t *testing.T) {
 		t.Fatalf("orphan survived: %+v", sessions)
 	}
 }
+
+func TestEnsureWorkspaceIsIdempotent(t *testing.T) {
+	h := newHarness(t, defaultAccounts(), map[domain.GPUModel]int{domain.GPUL4: 1}, 0)
+	if err := h.svc.EnsureWorkspace("proj_lin", "Lin Workspace", "lin", "Lin"); err != nil {
+		t.Fatalf("workspace: %v", err)
+	}
+	project, ok := h.repo.Project("proj_lin")
+	if !ok || project.OwnerID != "lin" {
+		t.Fatalf("project = %+v", project)
+	}
+	wallet, _ := h.svc.Wallet("proj_lin")
+	if wallet.Available != 100 || wallet.Granted != 100 {
+		t.Fatalf("wallet = %+v", wallet)
+	}
+	if err := h.svc.EnsureWorkspace("proj_lin", "Lin Workspace", "lin", "Lin"); err != nil {
+		t.Fatal(err)
+	}
+	wallet, _ = h.svc.Wallet("proj_lin")
+	if wallet.Granted != 100 {
+		t.Fatalf("workspace must not grant twice: %+v", wallet)
+	}
+}
