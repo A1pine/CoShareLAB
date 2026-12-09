@@ -1159,3 +1159,25 @@ func TestChangePasswordEndpoint(t *testing.T) {
 		t.Fatalf("unauthenticated = %d", code)
 	}
 }
+
+func TestManualColabAuthorizationGuards(t *testing.T) {
+	server := newServer(t)
+	admin := env.tokens["admin"]
+
+	if code, _ := postJSONAs(t, server.URL+"/v1/admin/colab/manual/start", admin, map[string]any{}); code != 400 {
+		t.Fatalf("manual start without oauth = %d", code)
+	}
+	if code, _ := postJSONAs(t, server.URL+"/v1/admin/colab/manual/start", env.tokens["lin"], map[string]any{}); code != 403 {
+		t.Fatalf("manual start as member = %d", code)
+	}
+	code, raw := postJSONAs(t, server.URL+"/v1/admin/colab/manual/complete", admin,
+		map[string]any{"callbackUrl": "not-a-callback"})
+	if code != 400 {
+		t.Fatalf("invalid callback = %d %s", code, raw)
+	}
+	var body api.ErrorBody
+	_ = json.Unmarshal(raw, &body)
+	if body.Error.Code != "colab_callback_invalid" {
+		t.Fatalf("error = %+v", body)
+	}
+}

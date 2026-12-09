@@ -8,12 +8,14 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"html"
 	"io"
 	"log/slog"
 	"net/http"
 	"net/url"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
 	"time"
@@ -117,6 +119,8 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("POST /v1/admin/colab/connect", s.handleAdminColabConnect)
 	s.mux.HandleFunc("GET /v1/admin/colab/callback", s.handleAdminColabCallback)
 	s.mux.HandleFunc("POST /v1/admin/colab/dev-connect", s.handleAdminColabDevConnect)
+	s.mux.HandleFunc("POST /v1/admin/colab/manual/start", s.handleAdminColabManualStart)
+	s.mux.HandleFunc("POST /v1/admin/colab/manual/complete", s.handleAdminColabManualComplete)
 	s.mux.HandleFunc("POST /v1/admin/colab/accounts/{id}/probe", s.handleAdminColabProbe)
 	s.mux.HandleFunc("DELETE /v1/admin/colab/accounts/{id}", s.handleAdminColabDisconnect)
 	s.mux.HandleFunc("PUT /v1/admin/colab/accounts/{id}/proxy", s.handleAdminColabAssignProxy)
@@ -961,11 +965,16 @@ func (s *Server) handleAdminColabCallback(w http.ResponseWriter, r *http.Request
 		http.Redirect(w, r, "/?colab=error&reason=unavailable", http.StatusFound)
 		return
 	}
+	state := r.URL.Query().Get("state")
+	if state != "" && s.colab.ManualState(state) {
+		s.renderManualCallback(w, r)
+		return
+	}
 	if reason := r.URL.Query().Get("error"); reason != "" {
 		s.redirectColab(w, r, "error", reason)
 		return
 	}
-	account, err := s.colab.Complete(r.Context(), r.URL.Query().Get("code"), r.URL.Query().Get("state"))
+	account, err := s.colab.Complete(r.Context(), r.URL.Query().Get("code"), state)
 	if err != nil {
 		s.logger.Warn("colab oauth callback", "error", err)
 		s.redirectColab(w, r, "error", "oauth_failed")
@@ -1169,6 +1178,102 @@ func (s *Server) handleAdminDeleteProxy(w http.ResponseWriter, r *http.Request) 
 	w.WriteHeader(http.StatusNoContent)
 }
 
+func (s *Server) handleAdminColabManualStart(w http.ResponseWriter, r *http.Request) {
+	user, ok := s.requireAdmin(w, r)
+	if !ok || !s.colabConfigured(w, r) {
+		return
+	}
+	authURL, err := s.colab.StartManual(user.Username)
+	if err != nil {
+		s.writeError(w, r, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"authorizationUrl": authURL,
+		"callbackUrl":      s.colab.RedirectURL(),
+		"command":          openCommand(authURL),
+	})
+}
+
+func (s *Server) handleAdminColabManualComplete(w http.ResponseWriter, r *http.Request) {
+	if _, ok := s.requireAdmin(w, r); !ok || !s.colabConfigured(w, r) {
+		return
+	}
+	var request struct {
+		CallbackURL string `json:"callbackUrl"`
+	}
+	if err := decodeJSON(r, &request); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid_json",
+			s.svc.Translate(localeOf(r), "error.invalid_json.message", nil), "")
+		return
+	}
+	parsed, err := url.Parse(strings.TrimSpace(request.CallbackURL))
+	if err != nil || parsed.Query().Get("code") == "" || parsed.Query().Get("state") == "" {
+		writeError(w, http.StatusBadRequest, "colab_callback_invalid",
+			s.svc.Translate(localeOf(r), "error.colab_callback_invalid.message", nil), "")
+		return
+	}
+	account, err := s.colab.Complete(r.Context(), parsed.Query().Get("code"), parsed.Query().Get("state"))
+	if err != nil {
+		s.writeError(w, r, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, account)
+}
+
+func (s *Server) renderManualCallback(w http.ResponseWriter, r *http.Request) {
+	scheme := "http"
+	if r.TLS != nil || r.Header.Get("X-Forwarded-Proto") == "https" {
+		scheme = "https"
+	}
+	callback := scheme + "://" + r.Host + r.URL.RequestURI()
+	if r.URL.Query().Get("error") != "" {
+		callback = ""
+	}
+	w.Header().Set("Content-Type", "text/html; charset=utf-8")
+	page := strings.ReplaceAll(manualCallbackPage, "{{CALLBACK}}", html.EscapeString(callback))
+	page = strings.ReplaceAll(page, "{{CONSOLE}}", html.EscapeString(s.colab.ConsoleURL()))
+	_, _ = io.WriteString(w, page)
+}
+
+const manualCallbackPage = `<!doctype html>
+<html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>CoShareLAB · Colab 授权回调</title>
+<style>
+body{margin:0;min-height:100vh;display:grid;place-items:center;background:#f4f0e7;color:#17150f;font:14px/1.55 -apple-system,"PingFang SC",sans-serif}
+.card{width:min(680px,92vw);background:#fffdf8;border:1px solid rgba(23,21,15,.15);border-radius:16px;padding:28px;box-shadow:0 30px 80px -40px rgba(23,21,15,.5)}
+h1{font:500 30px/1.1 "Songti SC",Georgia,serif;margin:0 0 8px}
+p{color:#4d473c;margin:0 0 12px}label{display:block;font-size:10px;letter-spacing:.12em;text-transform:uppercase;color:#7a7264;margin-top:18px}
+textarea{width:100%;box-sizing:border-box;min-height:92px;margin-top:6px;padding:10px 12px;border:1px solid rgba(23,21,15,.25);border-radius:8px;background:#f4f0e7;font:11px/1.5 ui-monospace,monospace;color:#17150f}
+.row{display:flex;gap:10px;margin-top:14px;flex-wrap:wrap}
+button,a.btn{border:1px solid #17150f;background:#17150f;color:#f4f0e7;border-radius:8px;padding:9px 14px;font-size:12px;cursor:pointer;text-decoration:none}
+button.ghost{background:transparent;color:#17150f}
+.ok{color:#2e6b4f}
+code{font-family:ui-monospace,monospace;font-size:11px}
+</style></head><body><main class="card">
+<h1>Colab 授权完成</h1>
+<p>Google 已完成授权。复制下面的完整回调链接，粘贴回 CoShareLAB 管理台的「Colab 鉴权 → 手动鉴权」即可连接账号。</p>
+<label>回调链接（callback URL）</label>
+<textarea id="callback" readonly>{{CALLBACK}}</textarea>
+<div class="row"><button id="copy">复制回调链接</button><a class="btn ghost" href="{{CONSOLE}}">返回管理台</a></div>
+<p id="state" class="ok"></p>
+<script>
+const value=document.getElementById('callback').value;
+document.getElementById('copy').addEventListener('click',async()=>{try{await navigator.clipboard.writeText(value);}catch(e){document.getElementById('callback').select();document.execCommand('copy');}document.getElementById('state').textContent='已复制，请粘贴回管理台。';});
+</script>
+</main></body></html>`
+
+func openCommand(authURL string) string {
+	switch runtime.GOOS {
+	case "darwin":
+		return `open "` + authURL + `"`
+	case "windows":
+		return `start "" "` + authURL + `"`
+	default:
+		return `xdg-open "` + authURL + `"`
+	}
+}
+
 // ---- event stream --------------------------------------------------------
 
 // handleEventStream streams control-plane events as Server-Sent Events. The
@@ -1319,6 +1424,9 @@ func (s *Server) writeError(w http.ResponseWriter, r *http.Request, err error) {
 	case errors.Is(err, auth.ErrInviteNotFound):
 		writeError(w, http.StatusNotFound, "not_found",
 			s.svc.Translate(locale, "error.not_found.message", nil), "")
+	case errors.Is(err, colabauth.ErrInvalidState):
+		writeError(w, http.StatusBadRequest, "colab_callback_invalid",
+			s.svc.Translate(locale, "error.colab_callback_invalid.message", nil), "")
 	case errors.Is(err, colabauth.ErrNotConfigured):
 		writeError(w, http.StatusBadRequest, "colab_not_configured",
 			s.svc.Translate(locale, "error.colab_not_configured.message", nil), "")
