@@ -320,10 +320,14 @@ Admins manage capacity, not projects.
 - **Operations:** list, probe external balance/sessions, disconnect with confirmation. OAuth remains
   identity-only until a real Colab runtime adapter replaces the simulator.
 - **CLI bridge:** `internal/colabcli` shells out to the official `google-colab-cli`, detects its
-  version and authentication via `colab --auth <adc|oauth2> usage`, reads the active gcloud account
-  for ADC, and exposes the exact install/login/verify commands. `Connect CLI account` registers the
+  version and authentication via `colab --auth <oauth2|adc> usage`, reads the active gcloud account
+  for ADC, and exposes the exact install/login/verify commands. The default auth mode follows the
+  CLI default (`oauth2`). `Connect CLI account` registers the
   authenticated identity without storing tokens. Env: `COLAB_CLI_BIN`, `COLAB_CLI_GCLOUD`,
   `COLAB_CLI_AUTH`, `COLAB_CLI_OAUTH_CONFIG`.
+- **Real GPU smoke:** `POST /v1/admin/colab/smoke` runs `colab run --gpu T4 --timeout 300 <fixed
+  MNIST script>`; the CLI auto-releases the VM. `--timeout` is the documented no-output timeout, so
+  the script prints progress markers before download, training and evaluation.
 
 ## 14. Proxy pool and IP quality
 

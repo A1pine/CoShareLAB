@@ -93,7 +93,10 @@ cd .. && go build -o bin/cosharelabd ./cmd/cosharelabd
 Flags: `-addr`, `-static`, `-tick` (real interval, default 900 ms), `-step` (simulated time per
 tick, default 30 s), `-provider`, `-accounts`, `-credentials`, `-registration` (default true),
 `-colab-dev` (default true). CLI bridge env: `COLAB_CLI_BIN`, `COLAB_CLI_GCLOUD`,
-`COLAB_CLI_AUTH` (`adc`/`oauth2`), `COLAB_CLI_OAUTH_CONFIG`.
+`COLAB_CLI_AUTH` (`oauth2` default, or `adc`), `COLAB_CLI_OAUTH_CONFIG`. The admin smoke test
+runs a fixed MNIST script with `colab run --gpu T4`; `--timeout` is the CLI's no-output timeout, and
+the VM is auto-released when the script exits. A real T4 run is recorded in
+[`docs/E2E_REAL_GPU.md`](docs/E2E_REAL_GPU.md).
 
 If port 8080 is taken, start the API with `-addr :8081` and the console with
 `VITE_API_TARGET=http://127.0.0.1:8081 npm run dev`.
