@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
+	"regexp"
 	"strings"
 	"time"
 )
@@ -113,6 +114,81 @@ func (s *Service) Status(ctx context.Context) Status {
 	}
 	return status
 }
+
+var sessionNamePattern = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{2,31}$`)
+
+// StartSession creates a persistent Colab session for an interactive notebook.
+func (s *Service) StartSession(ctx context.Context, gpu, name string) error {
+	if !sessionNamePattern.MatchString(name) {
+		return fmt.Errorf("colabcli: invalid session name")
+	}
+	switch strings.ToUpper(gpu) {
+	case "T4", "L4", "G4", "A100", "H100":
+	default:
+		return fmt.Errorf("colabcli: unsupported GPU")
+	}
+	args := s.authArgs("new")
+	args = append(args, "--gpu", strings.ToUpper(gpu), "--session", name)
+	output, err := s.runWithTimeout(ctx, 8*time.Minute, s.binary, args...)
+	if err != nil {
+		return fmt.Errorf("colabcli: start session: %s", trimOutput(output, 1200))
+	}
+	return nil
+}
+
+// StopSession terminates a persistent session.
+func (s *Service) StopSession(ctx context.Context, name string) error {
+	if !sessionNamePattern.MatchString(name) {
+		return fmt.Errorf("colabcli: invalid session name")
+	}
+	args := s.authArgs("stop")
+	args = append(args, "--session", name)
+	var lastErr error
+	for attempt := 0; attempt < 3; attempt++ {
+		output, err := s.runWithTimeout(ctx, 3*time.Minute, s.binary, args...)
+		if err == nil {
+			return nil
+		}
+		lastErr = fmt.Errorf("colabcli: stop session: %s", trimOutput(output, 800))
+		select {
+		case <-ctx.Done():
+			return lastErr
+		case <-time.After(time.Second):
+		}
+	}
+	return lastErr
+}
+
+// ExecFile executes a local Python file inside an existing session.
+func (s *Service) ExecFile(ctx context.Context, name, path string) (string, error) {
+	if !sessionNamePattern.MatchString(name) {
+		return "", fmt.Errorf("colabcli: invalid session name")
+	}
+	args := s.authArgs("exec")
+	args = append(args, "--session", name, "--file", path, "--timeout", "600")
+	output, err := s.runWithTimeout(ctx, 15*time.Minute, s.binary, args...)
+	if err != nil {
+		return trimOutput(output, 20000), fmt.Errorf("colabcli: exec: %s", trimOutput(output, 1200))
+	}
+	return trimOutput(output, 20000), nil
+}
+
+// UploadFile copies a local file into an existing session.
+func (s *Service) UploadFile(ctx context.Context, name, localPath, remotePath string) error {
+	if !sessionNamePattern.MatchString(name) {
+		return fmt.Errorf("colabcli: invalid session name")
+	}
+	args := s.authArgs("upload")
+	args = append(args, "--session", name, localPath, remotePath)
+	output, err := s.runWithTimeout(ctx, 5*time.Minute, s.binary, args...)
+	if err != nil {
+		return fmt.Errorf("colabcli: upload: %s", trimOutput(output, 1200))
+	}
+	return nil
+}
+
+// SessionNameValid exposes the CLI-safe name rule.
+func (s *Service) SessionNameValid(name string) bool { return sessionNamePattern.MatchString(name) }
 
 // SmokeResult summarizes a real `colab run` execution.
 type SmokeResult struct {
