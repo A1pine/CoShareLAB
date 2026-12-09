@@ -37,8 +37,27 @@ each account receives its own empty workspace with 100 starting credits.
 
 Open <http://localhost:5173>, sign in, and use **Admin → Users & accounts** to create, disable,
 re-role, reset or delete accounts. **Admin → Credits** shows platform totals and adjusts each user's
-personal credits; **Admin → Invite codes** issues registration codes. Admins do not administer other
-users' projects. `var/` is intentionally untracked.
+personal credits; **Admin → Invite codes** issues registration codes. **Admin → Colab auth** connects
+managed Google accounts, probes their external balance and disconnects them. Admins do not administer
+other users' projects. `var/` is intentionally untracked.
+
+### Google/Colab authorization
+
+Set these environment variables and restart the backend to enable the real OAuth button:
+
+```sh
+COLAB_OAUTH_CLIENT_ID=...apps.googleusercontent.com
+COLAB_OAUTH_CLIENT_SECRET=...
+COLAB_OAUTH_REDIRECT_URL=http://127.0.0.1:8081/v1/admin/colab/callback
+COLAB_CONSOLE_URL=http://127.0.0.1:5173/admin
+# optional: COLAB_OAUTH_SCOPES=openid,email,profile
+```
+
+The flow is OAuth 2.0 authorization code + PKCE with a single-use state; the password never reaches
+the platform. OAuth verifies identity and registers the account with the provider. This iteration's
+runtime is still the simulated provider, so the panel labels that limitation explicitly. When no
+OAuth client exists, `-colab-dev` (default on) exposes an explicitly **simulated** connection so the
+probe/list/disconnect workflow can be exercised locally.
 
 **Self-registration is enabled by default and requires an invite code.** Admins create codes under
 **Admin → Invite codes** (uses, expiry, note); the full code is shown once and only its hash is
@@ -54,7 +73,8 @@ cd .. && go build -o bin/cosharelabd ./cmd/cosharelabd
 ```
 
 Flags: `-addr`, `-static`, `-tick` (real interval, default 900 ms), `-step` (simulated time per
-tick, default 30 s), `-provider`, `-accounts`, `-credentials`, `-registration` (default true).
+tick, default 30 s), `-provider`, `-accounts`, `-credentials`, `-registration` (default true),
+`-colab-dev` (default true).
 
 If port 8080 is taken, start the API with `-addr :8081` and the console with
 `VITE_API_TARGET=http://127.0.0.1:8081 npm run dev`.
@@ -84,6 +104,8 @@ If port 8080 is taken, start the API with `-addr :8081` and the console with
 | Private projects can add/remove collaborators (owner only) | `app.AddProjectMember` / `RemoveProjectMember` | `app/project_test.go` |
 | Admins manage credits, not other users' projects | `api.canAccessProject` + owner checks | `api/server_test.go` |
 | Credit adjustments never touch reserved/spent | `ledger.Adjust` | `ledger/ledger_test.go` |
+| Colab OAuth uses PKCE and a single-use state | `colabauth.Start` / `Complete` | `colabauth/colabauth_test.go` |
+| Disconnecting an account with live sessions is refused | `colabauth.Disconnect` | `colabauth/colabauth_test.go` |
 
 ## API
 
@@ -201,8 +223,9 @@ cd web && npx tsc --noEmit && npm run build
 
 - Jobs, wallets and sessions are in memory; restarting the daemon keeps accounts but resets
   projects/jobs (workspaces are recreated with their starting grant).
-- The provider is a deterministic simulator, not Google OAuth/Colab Runtime. Its three
-  "Simulated Colab Pool" accounts represent capacity, not user data.
+- OAuth verifies Google identity only; the runtime adapter remains the deterministic simulator.
+  A real Colab Runtime adapter can consume the stored refresh token later.
+- Connected Colab accounts live in memory; restarting the daemon requires reconnecting them.
 - Tokens are in-memory only, so restarting the daemon signs every browser out.
 - Object storage, NATS/Postgres, Prometheus and an external watchdog are ports, not deployments.
 - Off-peak scheduling windows, reservations, true dual-GPU migration and admin force-stop are not

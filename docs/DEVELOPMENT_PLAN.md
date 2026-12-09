@@ -300,3 +300,18 @@ Admins manage capacity, not projects.
   reconcile. Ledger notes are localized (`ledger.adjust.add` / `ledger.adjust.remove`).
 - **Console:** a Credits tab shows the system totals and a per-user table with add/withdraw
   controls, while the user directory and invite management stay separate.
+
+## 13. Colab account authentication
+
+- **Admin flow:** `Admin → Colab auth` shows OAuth configuration state, callback URI, scopes, runtime
+  provider and connected accounts. The primary action is "Sign in with Google".
+- **OAuth:** authorization code + PKCE, single-use state with a 10-minute lifetime, offline refresh
+  token sealed with AES-GCM, userinfo lookup for email/name. The callback is public but state-bound.
+- **Provider registration:** a successful login registers the identity with the provider account
+  admin interface. The simulated provider supports runtime add/remove; removal is refused while the
+  account owns live sessions.
+- **Local mode:** when no OAuth client is configured, a clearly labelled simulated connection can
+  register capacity for development (`-colab-dev`, default true). It is never presented as Google
+  verification.
+- **Operations:** list, probe external balance/sessions, disconnect with confirmation. OAuth remains
+  identity-only until a real Colab runtime adapter replaces the simulator.
