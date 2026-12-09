@@ -523,8 +523,22 @@ func TestProjectIsolation(t *testing.T) {
 	if code := getJSONAs(t, server.URL+"/v1/jobs", mei, &jobs); code != 200 || len(jobs.Jobs) != 0 {
 		t.Fatalf("mei jobs = %d %+v", code, jobs)
 	}
-	if code := getJSONAs(t, server.URL+"/v1/jobs/"+job.ID, env.tokens["admin"], &detail); code != 200 {
-		t.Fatalf("admin detail = %d", code)
+	if code := getJSONAs(t, server.URL+"/v1/jobs/"+job.ID, env.tokens["admin"], &detail); code != 403 {
+		t.Fatalf("admin private detail = %d", code)
+	}
+	if code := getJSONAs(t, server.URL+"/v1/jobs?project_id=proj_lin", env.tokens["admin"], nil); code != 403 {
+		t.Fatalf("admin private list = %d", code)
+	}
+	var adminProjects struct {
+		Projects []domain.Project `json:"projects"`
+	}
+	if code := getJSONAs(t, server.URL+"/v1/projects", env.tokens["admin"], &adminProjects); code != 200 {
+		t.Fatalf("admin projects = %d", code)
+	}
+	for _, project := range adminProjects.Projects {
+		if project.ID == "proj_lin" {
+			t.Fatal("private project leaked to admin project list")
+		}
 	}
 }
 
@@ -777,6 +791,27 @@ func TestProjectVisibilityAndOwnerOnlyManagement(t *testing.T) {
 
 	if code := getJSONAs(t, server.URL+"/v1/overview?project_id="+public.ID, mei, nil); code != 200 {
 		t.Fatalf("public overview = %d", code)
+	}
+	if code := getJSONAs(t, server.URL+"/v1/overview?project_id="+public.ID, env.tokens["admin"], nil); code != 200 {
+		t.Fatalf("admin public overview = %d", code)
+	}
+	var adminProjects struct {
+		Projects []domain.Project `json:"projects"`
+	}
+	if code := getJSONAs(t, server.URL+"/v1/projects", env.tokens["admin"], &adminProjects); code != 200 {
+		t.Fatalf("admin projects = %d", code)
+	}
+	foundPublic := false
+	for _, project := range adminProjects.Projects {
+		if project.ID == public.ID {
+			foundPublic = true
+		}
+		if project.ID == private.ID {
+			t.Fatal("private project leaked to admin list")
+		}
+	}
+	if !foundPublic {
+		t.Fatal("admin cannot see a public project")
 	}
 	if code := getJSONAs(t, server.URL+"/v1/overview?project_id="+private.ID, mei, nil); code != 403 {
 		t.Fatalf("private overview = %d", code)

@@ -238,9 +238,6 @@ func (s *Server) handleMe(w http.ResponseWriter, r *http.Request) {
 // ---- project access ------------------------------------------------------
 
 func (s *Server) canAccessProject(user auth.User, projectID string) bool {
-	if user.Role == auth.RoleAdmin {
-		return true
-	}
 	for _, project := range s.svc.Projects() {
 		if project.ID != projectID {
 			continue
@@ -259,12 +256,6 @@ func (s *Server) canAccessProject(user auth.User, projectID string) bool {
 
 func (s *Server) allowedProjects(user auth.User) map[string]bool {
 	allowed := make(map[string]bool)
-	if user.Role == auth.RoleAdmin {
-		for _, project := range s.svc.Projects() {
-			allowed[project.ID] = true
-		}
-		return allowed
-	}
 	for _, project := range s.svc.Projects() {
 		if project.Visibility == domain.VisibilityPublic {
 			allowed[project.ID] = true
@@ -424,7 +415,7 @@ func (s *Server) handleJobs(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	jobs := s.svc.Jobs(projectID, localeOf(r))
-	if projectID == "" && user.Role != auth.RoleAdmin {
+	if projectID == "" {
 		allowed := s.allowedProjects(user)
 		filtered := make([]any, 0, len(jobs))
 		for _, job := range jobs {
