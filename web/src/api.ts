@@ -413,6 +413,49 @@ export interface ColabCLIStatus {
   checkedAt: string;
 }
 
+export interface NotebookCell {
+  type: "code" | "markdown";
+  source: string;
+  outputs?: string[];
+}
+
+export interface Notebook {
+  id: string;
+  projectId: string;
+  ownerId: string;
+  name: string;
+  cells: NotebookCell[];
+  gpu: string;
+  maxRuntimeMinutes: number;
+  maxCredits: number;
+  state: string;
+  sessionName?: string;
+  startedAt?: string;
+  lastBilledAt?: string;
+  spentCredits: number;
+  holdCredits: number;
+  importedFiles?: string[];
+  lastError?: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface SharedFolder {
+  id: string;
+  name: string;
+  provider: "local" | "gdrive";
+  path: string;
+  ownerId: string;
+  acl: Record<string, "read" | "write">;
+  createdAt: string;
+}
+
+export interface SharedFile {
+  name: string;
+  size: number;
+  modTime: string;
+}
+
 export interface ColabSmokeResult {
   success: boolean;
   gpu: string;
@@ -743,6 +786,68 @@ export const api = {
     return request<Job>(`/v1/jobs/${encodeURIComponent(id)}/actions/${action}`, {
       method: "POST",
       body: JSON.stringify({ gpus }),
+    });
+  },
+  notebooks(projectId: string) {
+    return request<{ notebooks: Notebook[] }>(`/v1/notebooks?project_id=${encodeURIComponent(projectId)}`);
+  },
+  createNotebook(payload: { projectId: string; name: string; cells: NotebookCell[] }) {
+    return request<Notebook>("/v1/notebooks", { method: "POST", body: JSON.stringify(payload) });
+  },
+  updateNotebook(
+    id: string,
+    payload: { name?: string; cells?: NotebookCell[]; gpu?: string; maxRuntimeMinutes?: number; maxCredits?: number },
+  ) {
+    return request<Notebook>(`/v1/notebooks/${encodeURIComponent(id)}`, {
+      method: "PUT",
+      body: JSON.stringify(payload),
+    });
+  },
+  deleteNotebook(id: string) {
+    return request<null>(`/v1/notebooks/${encodeURIComponent(id)}`, { method: "DELETE" });
+  },
+  startNotebook(id: string) {
+    return request<Notebook>(`/v1/notebooks/${encodeURIComponent(id)}/start`, { method: "POST" });
+  },
+  stopNotebook(id: string) {
+    return request<Notebook>(`/v1/notebooks/${encodeURIComponent(id)}/stop`, { method: "POST" });
+  },
+  runNotebookCell(id: string, index: number) {
+    return request<Notebook>(`/v1/notebooks/${encodeURIComponent(id)}/cells/${index}/run`, {
+      method: "POST",
+    });
+  },
+  runAllNotebook(id: string) {
+    return request<Notebook>(`/v1/notebooks/${encodeURIComponent(id)}/run-all`, { method: "POST" });
+  },
+  importIntoNotebook(id: string, folderId: string, fileName: string) {
+    return request<Notebook>(`/v1/notebooks/${encodeURIComponent(id)}/import`, {
+      method: "POST",
+      body: JSON.stringify({ folderId, fileName }),
+    });
+  },
+  sharedFolders() {
+    return request<{ folders: SharedFolder[] }>("/v1/shared/folders");
+  },
+  sharedFiles(folderId: string) {
+    return request<{ files: SharedFile[] }>(`/v1/shared/folders/${encodeURIComponent(folderId)}/files`);
+  },
+  adminSharedFolders() {
+    return request<{ folders: SharedFolder[] }>("/v1/admin/shared/folders");
+  },
+  adminCreateSharedFolder(payload: { name: string; path: string; provider: "local" | "gdrive" }) {
+    return request<SharedFolder>("/v1/admin/shared/folders", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    });
+  },
+  adminDeleteSharedFolder(id: string) {
+    return request<null>(`/v1/admin/shared/folders/${encodeURIComponent(id)}`, { method: "DELETE" });
+  },
+  adminSetSharedACL(id: string, username: string, permission: "read" | "write" | "") {
+    return request<SharedFolder>(`/v1/admin/shared/folders/${encodeURIComponent(id)}/acl`, {
+      method: "PUT",
+      body: JSON.stringify({ username, permission }),
     });
   },
   ledger(projectId: string) {

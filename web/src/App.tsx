@@ -12,6 +12,7 @@ import { Submit } from "./pages/Submit";
 import { Queue } from "./pages/Queue";
 import { Jobs } from "./pages/Jobs";
 import { JobDetail } from "./pages/JobDetail";
+import { Notebooks } from "./pages/Notebooks";
 import { Projects } from "./pages/Projects";
 import { Ledger } from "./pages/Ledger";
 import { Resources } from "./pages/Resources";
@@ -22,10 +23,11 @@ const NAV = [
   { path: "/submit", key: "nav.submit", index: "02" },
   { path: "/queue", key: "nav.queue", index: "03" },
   { path: "/jobs", key: "nav.jobs", index: "04" },
-  { path: "/projects", key: "nav.projects", index: "05" },
-  { path: "/ledger", key: "nav.ledger", index: "06" },
-  { path: "/resources", key: "nav.resources", index: "07" },
-  { path: "/admin", key: "nav.admin", index: "08", adminOnly: true },
+  { path: "/notebooks", key: "nav.notebooks", index: "05" },
+  { path: "/projects", key: "nav.projects", index: "06" },
+  { path: "/ledger", key: "nav.ledger", index: "07" },
+  { path: "/resources", key: "nav.resources", index: "08" },
+  { path: "/admin", key: "nav.admin", index: "09", adminOnly: true },
 ];
 
 const PROJECT_KEY = "cosharelab.project";
@@ -92,6 +94,7 @@ function Console({ user }: { user: User }) {
     if (path === "/submit") return <Submit projectId={activeProjectId} navigate={route.navigate} />;
     if (path === "/queue") return <Queue projectId={activeProjectId} navigate={route.navigate} />;
     if (path === "/jobs") return <Jobs projectId={activeProjectId} navigate={route.navigate} />;
+    if (path === "/notebooks") return <Notebooks projectId={activeProjectId} />;
     if (path.startsWith("/jobs/")) {
       return <JobDetail jobId={decodeURIComponent(path.slice(6))} navigate={route.navigate} />;
     }

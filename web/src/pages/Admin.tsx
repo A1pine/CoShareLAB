@@ -6,7 +6,7 @@ import { formatCredits, formatDateTime } from "../format";
 import { usePolling } from "../hooks";
 import { useI18n } from "../i18n";
 
-type Tab = "users" | "invites" | "credits" | "colab" | "proxies" | "platform";
+type Tab = "users" | "invites" | "credits" | "colab" | "proxies" | "shared" | "platform";
 
 export function Admin() {
   const { t } = useI18n();
@@ -72,6 +72,15 @@ export function Admin() {
         <button
           type="button"
           role="tab"
+          aria-selected={tab === "shared"}
+          className={`filters__item ${tab === "shared" ? "is-active" : ""}`}
+          onClick={() => setTab("shared")}
+        >
+          {t("admin.tabs.shared")}
+        </button>
+        <button
+          type="button"
+          role="tab"
           aria-selected={tab === "platform"}
           className={`filters__item ${tab === "platform" ? "is-active" : ""}`}
           onClick={() => setTab("platform")}
@@ -90,6 +99,8 @@ export function Admin() {
           <ColabPanel />
         ) : tab === "proxies" ? (
           <ProxyPanel />
+        ) : tab === "shared" ? (
+          <SharedFoldersPanel />
         ) : (
           <PlatformPanel />
         ))}
@@ -1276,6 +1287,166 @@ function ProxyPanel() {
                   </td>
                 </tr>
               ))}
+            </tbody>
+          </table>
+        )}
+      </Panel>
+    </div>
+  );
+}
+
+
+function SharedFoldersPanel() {
+  const { t, lang } = useI18n();
+  const state = usePolling(api.adminSharedFolders, [lang], 10000);
+  const [draft, setDraft] = useState({ name: "", path: "", provider: "gdrive" as "local" | "gdrive" });
+  const [acl, setAcl] = useState<Record<string, { username: string; permission: "read" | "write" }>>({});
+  const [busy, setBusy] = useState<string | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const [confirmDelete, setConfirmDelete] = useState<string | null>(null);
+
+  const run = async (key: string, action: () => Promise<void>) => {
+    setBusy(key);
+    setError(null);
+    try {
+      await action();
+    } catch (cause) {
+      setError(cause instanceof ApiError ? cause.message : cause instanceof Error ? cause.message : String(cause));
+    } finally {
+      setBusy(null);
+    }
+  };
+
+  const create = async (event: FormEvent) => {
+    event.preventDefault();
+    await run("create", async () => {
+      await api.adminCreateSharedFolder(draft);
+      setDraft({ name: "", path: "", provider: "gdrive" });
+      state.reload();
+    });
+  };
+
+  const grant = (folderId: string) => {
+    const entry = acl[folderId] ?? { username: "", permission: "read" as const };
+    if (!entry.username.trim()) return;
+    return run(`acl:${folderId}`, async () => {
+      await api.adminSetSharedACL(folderId, entry.username.trim(), entry.permission);
+      setAcl((current) => ({ ...current, [folderId]: { ...entry, username: "" } }));
+      state.reload();
+    });
+  };
+
+  const revoke = (folderId: string, username: string) =>
+    run(`acl:${folderId}`, async () => {
+      await api.adminSetSharedACL(folderId, username, "");
+      state.reload();
+    });
+
+  const remove = (id: string) =>
+    run(`delete:${id}`, async () => {
+      await api.adminDeleteSharedFolder(id);
+      setConfirmDelete(null);
+      state.reload();
+    });
+
+  if (state.error && !state.data) return <ErrorState message={state.error} onRetry={state.reload} />;
+  if (!state.data) return <LoadingState />;
+
+  return (
+    <div className="admin-stack">
+      <Panel title={t("admin.shared.add")} subtitle={t("admin.shared.subtitle")}>
+        <form className="user-create" onSubmit={create}>
+          <label className="field">
+            <span className="field__label">{t("admin.shared.name")}</span>
+            <input className="input" value={draft.name}
+              onChange={(event) => setDraft({ ...draft, name: event.target.value })} />
+          </label>
+          <label className="field">
+            <span className="field__label">{t("admin.shared.path")}</span>
+            <input className="input mono" value={draft.path} required
+              placeholder="~/Google Drive/Shared"
+              onChange={(event) => setDraft({ ...draft, path: event.target.value })} />
+          </label>
+          <label className="field">
+            <span className="field__label">{t("admin.shared.provider")}</span>
+            <select className="select" value={draft.provider}
+              onChange={(event) => setDraft({ ...draft, provider: event.target.value as "local" | "gdrive" })}>
+              <option value="local">{t("admin.shared.local")}</option>
+              <option value="gdrive">{t("admin.shared.gdrive")}</option>
+            </select>
+          </label>
+          <Button type="submit" variant="primary" loading={busy === "create"}>
+            {t("admin.shared.addAction")}
+          </Button>
+        </form>
+        <p className="panel__aside">{t("admin.shared.pathHint")}</p>
+      </Panel>
+
+      {error && <p className="inline-error" role="alert">{t("admin.shared.error")}: {error}</p>}
+
+      <Panel title={t("admin.shared.title")} className="table-panel">
+        {state.data.folders.length === 0 ? (
+          <EmptyState>{t("admin.shared.empty")}</EmptyState>
+        ) : (
+          <table className="data-table">
+            <thead>
+              <tr>
+                <th>{t("admin.shared.name")}</th>
+                <th>{t("admin.shared.provider")}</th>
+                <th>{t("admin.shared.acl")}</th>
+                <th>{t("admin.users.actions")}</th>
+              </tr>
+            </thead>
+            <tbody>
+              {state.data.folders.map((folder) => {
+                const entry = acl[folder.id] ?? { username: "", permission: "read" as const };
+                return (
+                  <tr key={folder.id}>
+                    <td>
+                      <span className="table-title">{folder.name}</span>
+                      <span className="table-meta mono">{folder.path}</span>
+                    </td>
+                    <td><Chip tone={folder.provider === "gdrive" ? "copper" : "quiet"}>{t(`admin.shared.${folder.provider}`)}</Chip></td>
+                    <td>
+                      <div className="member-list">
+                        {Object.entries(folder.acl).length === 0 && <span className="table-meta">{t("common.none")}</span>}
+                        {Object.entries(folder.acl).map(([username, permission]) => (
+                          <span key={username} className="member">
+                            @{username} · {permission}
+                            <button type="button" className="member__remove" onClick={() => revoke(folder.id, username)}>×</button>
+                          </span>
+                        ))}
+                      </div>
+                      <div className="member-add">
+                        <input className="input input--member" value={entry.username} placeholder={t("admin.shared.username")}
+                          onChange={(event) => setAcl((current) => ({ ...current, [folder.id]: { ...entry, username: event.target.value } }))} />
+                        <select className="select select--compact" value={entry.permission}
+                          onChange={(event) => setAcl((current) => ({ ...current, [folder.id]: { ...entry, permission: event.target.value as "read" | "write" } }))}>
+                          <option value="read">{t("admin.shared.read")}</option>
+                          <option value="write">{t("admin.shared.write")}</option>
+                        </select>
+                        <Button size="sm" onClick={() => grant(folder.id)} loading={busy === `acl:${folder.id}`}>
+                          {t("admin.shared.addAction")}
+                        </Button>
+                      </div>
+                    </td>
+                    <td>
+                      {confirmDelete === folder.id ? (
+                        <div className="row-actions">
+                          <Button size="sm" variant="danger" onClick={() => remove(folder.id)} loading={busy === `delete:${folder.id}`}>
+                            {t("admin.shared.confirmDelete")}
+                          </Button>
+                          <Button size="sm" onClick={() => setConfirmDelete(null)}>{t("admin.shared.cancel")}</Button>
+                        </div>
+                      ) : (
+                        <Button size="sm" variant="danger" onClick={() => setConfirmDelete(folder.id)}>
+                          {t("admin.shared.delete")}
+                        </Button>
+                      )}
+                    </td>
+                  </tr>
+                );
+              })}
             </tbody>
           </table>
         )}
