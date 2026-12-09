@@ -330,3 +330,12 @@ Admins manage capacity, not projects.
 - **Console:** summary strip (total/healthy/degraded/down/average), add form, sortable-feeling table
   with egress IP, geo/org, latency, success rate, quality grade, probe and guarded delete; the Colab
   account table has an inline proxy selector.
+
+## 15. Self-service password change
+
+- `POST /v1/auth/change-credential` (authenticated) accepts the current and new password.
+- The service verifies the current password in constant time, rejects a weak (<8) or unchanged
+  password, rotates the salt/hash, persists accounts, revokes every existing token and returns a
+  fresh token for the caller.
+- The header account menu opens a modal with current/new/confirm fields, inline validation and a
+  success state. Other devices are signed out; the current device stays signed in.

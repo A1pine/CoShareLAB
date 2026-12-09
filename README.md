@@ -107,6 +107,7 @@ If port 8080 is taken, start the API with `-addr :8081` and the console with
 | Private projects can add/remove collaborators (owner only) | `app.AddProjectMember` / `RemoveProjectMember` | `app/project_test.go` |
 | Admins manage credits, not other users' projects | `api.canAccessProject` + owner checks | `api/server_test.go` |
 | Credit adjustments never touch reserved/spent | `ledger.Adjust` | `ledger/ledger_test.go` |
+| Password changes verify the old password and rotate every token | `auth.ChangePassword` | `auth/auth_test.go` |
 | Colab OAuth uses PKCE and a single-use state | `colabauth.Start` / `Complete` | `colabauth/colabauth_test.go` |
 | Disconnecting an account with live sessions is refused | `colabauth.Disconnect` | `colabauth/colabauth_test.go` |
 | SOCKS5/HTTP proxies are validated and credentials masked | `proxy.Manager.Add` | `proxy/proxy_test.go` |
