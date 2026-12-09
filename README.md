@@ -36,7 +36,9 @@ generated passwords. The same one-time report is written to `var/bootstrap-crede
 each account receives its own empty workspace with 100 starting credits.
 
 Open <http://localhost:5173>, sign in, and use **Admin → Users & accounts** to create, disable,
-re-role, reset or delete accounts. `var/` is intentionally untracked.
+re-role, reset or delete accounts. **Admin → Credits** shows platform totals and adjusts each user's
+personal credits; **Admin → Invite codes** issues registration codes. Admins do not administer other
+users' projects. `var/` is intentionally untracked.
 
 **Self-registration is enabled by default and requires an invite code.** Admins create codes under
 **Admin → Invite codes** (uses, expiry, note); the full code is shown once and only its hash is
@@ -79,6 +81,9 @@ If port 8080 is taken, start the API with `-addr :8081` and the console with
 | Public projects are visible to all; private only to owner/members (admins included) | `api.canAccessProject` | `api/server_test.go` |
 | Only a project's owner can rename, re-scope or delete it | `app.UpdateUserProject` / `DeleteUserProject` | `app/project_test.go` |
 | Projects with queued or running jobs cannot be deleted | `app.DeleteUserProject` | `app/project_test.go` |
+| Private projects can add/remove collaborators (owner only) | `app.AddProjectMember` / `RemoveProjectMember` | `app/project_test.go` |
+| Admins manage credits, not other users' projects | `api.canAccessProject` + owner checks | `api/server_test.go` |
+| Credit adjustments never touch reserved/spent | `ledger.Adjust` | `ledger/ledger_test.go` |
 
 ## API
 
@@ -102,6 +107,13 @@ curl -X POST localhost:8080/v1/projects -H "Authorization: Bearer $TOKEN" \
 curl -X PATCH localhost:8080/v1/projects/<id> -H "Authorization: Bearer $TOKEN" \
   -H 'Content-Type: application/json' -d '{"name":"Renamed","visibility":"private"}'
 curl -X DELETE localhost:8080/v1/projects/<id> -H "Authorization: Bearer $TOKEN"
+curl -X POST localhost:8080/v1/projects/<id>/members -H "Authorization: Bearer $TOKEN" \
+  -H 'Content-Type: application/json' -d '{"username":"mei"}'
+curl -X DELETE localhost:8080/v1/projects/<id>/members/mei -H "Authorization: Bearer $TOKEN"
+
+curl -H "Authorization: Bearer $TOKEN" 'localhost:8080/v1/admin/credits'
+curl -X POST localhost:8080/v1/admin/users/lin/credits -H "Authorization: Bearer $TOKEN" \
+  -H 'Content-Type: application/json' -d '{"delta":50}'    # negative withdraws
 
 curl -X POST localhost:8080/v1/jobs \
   -H "Authorization: Bearer $TOKEN" \
@@ -195,8 +207,10 @@ cd web && npx tsc --noEmit && npm run build
 - Object storage, NATS/Postgres, Prometheus and an external watchdog are ports, not deployments.
 - Off-peak scheduling windows, reservations, true dual-GPU migration and admin force-stop are not
   wired yet; the flags and event vocabulary exist so they can be added without schema changes.
-- Public projects are readable and usable by every signed-in user; private projects are owner-only
-  in practice (no member-management UI yet) and stay hidden from other users **and platform admins**. Project deletion removes its jobs but keeps
+- Public projects are readable and usable by every signed-in user. Private projects stay hidden from
+  other users **and platform admins**; the owner manages collaborators explicitly.
+- Admin credit adjustments target the user's personal workspace wallet. Projects created by a user
+  keep separate wallets (each starts with 100 onboarding credits). Project deletion removes its jobs but keeps
   ledger entries for audit.
 - Simulation advances 30 s of runtime per 900 ms tick; production would reconcile real clocks.
 

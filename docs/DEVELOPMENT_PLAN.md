@@ -281,5 +281,22 @@ Every authenticated user can create and manage their own projects.
   entries remain for audit.
 - **Access control:** project reads, jobs, queue, wallet, ledger and events all honor public/private
   visibility and membership. Admin role does not bypass private-project visibility.
+- **Collaborators:** a private project's owner can add or remove registered users by username
+  (`POST/DELETE /v1/projects/{id}/members`). Public projects do not need a collaborator list.
 - **Console:** create form, public/private badges, inline rename/description editor, one-click
-  visibility toggle, guarded delete, and project switcher refresh after changes.
+  visibility toggle, guarded delete, collaborator chips with add/remove, and project switcher
+  refresh after changes.
+
+## 12. Admin credit accounting
+
+Admins manage capacity, not projects.
+
+- **System totals:** `GET /v1/admin/credits` aggregates every project wallet into
+  `totalGranted / available / reserved / spent` plus the wallet count.
+- **Per-user allocation:** `POST /v1/admin/users/{username}/credits` with a signed `delta` adds or
+  withdraws *available* credits on the user's personal workspace. Withdrawals cannot touch reserved
+  or spent credits.
+- **Ledger:** positive adjustments emit `GRANT`; withdrawals emit `DEBIT`; both replay and
+  reconcile. Ledger notes are localized (`ledger.adjust.add` / `ledger.adjust.remove`).
+- **Console:** a Credits tab shows the system totals and a per-user table with add/withdraw
+  controls, while the user directory and invite management stay separate.
