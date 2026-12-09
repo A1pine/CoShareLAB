@@ -68,6 +68,8 @@ export interface Project {
   id: string;
   tenantId: string;
   name: string;
+  description?: string;
+  visibility: "public" | "private";
   ownerId: string;
   members: { userId: string; name: string; role: "owner" | "admin" | "member" }[];
   dailyCreditLimit: number;
@@ -503,6 +505,21 @@ export const api = {
   },
   projects() {
     return request<{ projects: Project[] }>("/v1/projects");
+  },
+  createProject(payload: { name: string; description: string; visibility: "public" | "private" }) {
+    return request<Project>("/v1/projects", { method: "POST", body: JSON.stringify(payload) });
+  },
+  updateProject(
+    id: string,
+    payload: { name?: string; description?: string; visibility?: "public" | "private" },
+  ) {
+    return request<Project>(`/v1/projects/${encodeURIComponent(id)}`, {
+      method: "PATCH",
+      body: JSON.stringify(payload),
+    });
+  },
+  deleteProject(id: string) {
+    return request<null>(`/v1/projects/${encodeURIComponent(id)}`, { method: "DELETE" });
   },
   templates() {
     return request<{ templates: Template[] }>("/v1/templates");

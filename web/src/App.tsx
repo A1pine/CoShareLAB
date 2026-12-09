@@ -63,6 +63,12 @@ function Console({ user }: { user: User }) {
     if (projectId) localStorage.setItem(PROJECT_KEY, projectId);
   }, [projectId]);
 
+  useEffect(() => {
+    const refresh = () => projectsState.reload();
+    window.addEventListener("cosharelab:projects-changed", refresh);
+    return () => window.removeEventListener("cosharelab:projects-changed", refresh);
+  }, [projectsState.reload]);
+
   const project: Project | undefined = useMemo(
     () => projects.find((candidate) => candidate.id === projectId) ?? projects[0],
     [projectId, projects],
