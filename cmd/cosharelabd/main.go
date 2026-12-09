@@ -36,6 +36,7 @@ func main() {
 	providerKind := flag.String("provider", "simulated", "provider adapter")
 	accountsPath := flag.String("accounts", "var/accounts.json", "account database (salted hashes)")
 	credentialsPath := flag.String("credentials", "var/bootstrap-credentials.txt", "one-time credential report for new accounts")
+	registration := flag.Bool("registration", true, "enable invite-based self-registration")
 	flag.Parse()
 
 	logger := slog.New(slog.NewTextHandler(os.Stdout, &slog.HandlerOptions{Level: slog.LevelInfo}))
@@ -46,7 +47,7 @@ func main() {
 		{Username: "lin", DisplayName: "Lin", Role: auth.RoleMember},
 		{Username: "mei", DisplayName: "Mei", Role: auth.RoleMember},
 		{Username: "ren", DisplayName: "Ren", Role: auth.RoleMember},
-	})
+	}, auth.WithRegistration(*registration))
 	if err != nil {
 		logger.Error("accounts", "error", err)
 		os.Exit(1)
