@@ -230,7 +230,7 @@ function UsersPanel({ current }: { current: User }) {
                         {user.disabled ? t("admin.users.statusDisabled") : t("admin.users.statusActive")}
                       </Chip>
                     </td>
-                    <td className="table-meta">{formatDateTime(user.createdAt, lang)}</td>
+                    <td><span className="table-meta">{formatDateTime(user.createdAt, lang)}</span></td>
                     <td>
                       <div className="row-actions">
                         <Button size="sm" onClick={() => reset(user)} loading={busy === `reset:${user.username}`}>
@@ -412,7 +412,7 @@ function InvitesPanel() {
                 return (
                   <tr key={invite.id}>
                     <td className="mono">{invite.codeHint}</td>
-                    <td className="table-meta">{invite.note || "—"}</td>
+                    <td><span className="table-meta">{invite.note || "—"}</span></td>
                     <td className="is-numeric mono">
                       {invite.uses} / {invite.maxUses > 0 ? invite.maxUses : "∞"}
                     </td>
@@ -494,7 +494,7 @@ function PlatformPanel() {
                   <td className="mono">{session.accountId}</td>
                   <td>{session.gpu}</td>
                   <td><Chip tone="warm">{session.state}</Chip></td>
-                  <td className="table-meta">{formatDateTime(session.leaseExpiresAt, lang)}</td>
+                  <td><span className="table-meta">{formatDateTime(session.leaseExpiresAt, lang)}</span></td>
                   <td className="mono">{session.jobId}</td>
                 </tr>
               ))}

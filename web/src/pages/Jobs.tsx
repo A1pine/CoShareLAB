@@ -105,7 +105,7 @@ function JobRow({ job, navigate }: { job: Job; navigate: (to: string) => void })
         {formatCredits(job.spentCredits, lang)}
         <span className="table-meta"> / {formatCredits(job.budget.maxCredits, lang)}</span>
       </td>
-      <td className="table-meta">{formatDateTime(job.createdAt, lang)}</td>
+      <td><span className="table-meta">{formatDateTime(job.createdAt, lang)}</span></td>
       <td className="table-action">{job.nextAction}</td>
     </tr>
   );

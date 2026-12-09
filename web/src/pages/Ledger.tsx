@@ -57,7 +57,7 @@ export function Ledger({ projectId, navigate }: { projectId: string; navigate?: 
             <tbody>
               {entries.map((entry) => (
                 <tr key={entry.id}>
-                  <td className="table-meta">{formatDateTime(entry.at, lang)}</td>
+                  <td><span className="table-meta">{formatDateTime(entry.at, lang)}</span></td>
                   <td><Chip tone={KIND_TONE[entry.kind] ?? "quiet"}>{t(`ledger.kind.${entry.kind}`)}</Chip></td>
                   <td className="is-numeric mono">
                     {entry.kind === "CAPTURE" || entry.kind === "HOLD" ? "−" : "+"}
@@ -80,7 +80,7 @@ export function Ledger({ projectId, navigate }: { projectId: string; navigate?: 
                       "—"
                     )}
                   </td>
-                  <td className="table-meta">{entry.note}</td>
+                  <td><span className="table-meta">{entry.note}</span></td>
                 </tr>
               ))}
             </tbody>
