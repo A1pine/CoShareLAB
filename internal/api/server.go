@@ -80,6 +80,7 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("POST /v1/auth/register", s.handleRegister)
 	s.mux.HandleFunc("POST /v1/auth/logout", s.handleLogout)
 	s.mux.HandleFunc("GET /v1/auth/me", s.handleMe)
+	s.mux.HandleFunc("POST /v1/auth/change-credential", s.handleChangePassword)
 
 	s.mux.HandleFunc("GET /v1/overview", s.handleOverview)
 	s.mux.HandleFunc("GET /v1/projects", s.handleProjects)
@@ -248,6 +249,29 @@ func (s *Server) handleLogout(w http.ResponseWriter, r *http.Request) {
 		s.auth.Logout(tokenFromRequest(r, false))
 	}
 	w.WriteHeader(http.StatusNoContent)
+}
+
+func (s *Server) handleChangePassword(w http.ResponseWriter, r *http.Request) {
+	user, ok := currentUser(r)
+	if !ok || s.auth == nil {
+		unauthorized(w, r, s)
+		return
+	}
+	var request struct {
+		CurrentPassword string `json:"currentPassword"`
+		NewPassword     string `json:"newPassword"`
+	}
+	if err := decodeJSON(r, &request); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid_json",
+			s.svc.Translate(localeOf(r), "error.invalid_json.message", nil), "")
+		return
+	}
+	token, err := s.auth.ChangePassword(user.Username, request.CurrentPassword, request.NewPassword)
+	if err != nil {
+		s.writeError(w, r, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"token": token})
 }
 
 func (s *Server) handleMe(w http.ResponseWriter, r *http.Request) {
@@ -1280,6 +1304,12 @@ func (s *Server) writeError(w http.ResponseWriter, r *http.Request, err error) {
 	case errors.Is(err, auth.ErrInviteExhausted):
 		writeError(w, http.StatusForbidden, "invite_exhausted",
 			s.svc.Translate(locale, "error.invite_exhausted.message", nil), "")
+	case errors.Is(err, auth.ErrPasswordMismatch):
+		writeError(w, http.StatusBadRequest, "credential_mismatch",
+			s.svc.Translate(locale, "error.credential_mismatch.message", nil), "")
+	case errors.Is(err, auth.ErrPasswordUnchanged):
+		writeError(w, http.StatusBadRequest, "credential_unchanged",
+			s.svc.Translate(locale, "error.credential_unchanged.message", nil), "")
 	case errors.Is(err, auth.ErrWeakPassword):
 		writeError(w, http.StatusBadRequest, "weak_password",
 			s.svc.Translate(locale, "error.weak_password.message", nil), "")

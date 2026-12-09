@@ -1116,3 +1116,46 @@ func TestAdminProxyPoolAndAccountAssignment(t *testing.T) {
 		t.Fatalf("delete proxy = %d", code)
 	}
 }
+
+func TestChangePasswordEndpoint(t *testing.T) {
+	server := newServer(t)
+	lin := env.tokens["lin"]
+	oldPassword := env.passwords["lin"]
+
+	var errorBody api.ErrorBody
+	code, raw := postJSONAs(t, server.URL+"/v1/auth/change-credential", lin,
+		map[string]any{"currentPassword": "wrong", "newPassword": "new-correct-horse"})
+	if code != 400 {
+		t.Fatalf("wrong current = %d %s", code, raw)
+	}
+	_ = json.Unmarshal(raw, &errorBody)
+	if errorBody.Error.Code != "credential_mismatch" {
+		t.Fatalf("error = %+v", errorBody)
+	}
+
+	code, raw = postJSONAs(t, server.URL+"/v1/auth/change-credential", lin,
+		map[string]any{"currentPassword": oldPassword, "newPassword": "new-correct-horse"})
+	if code != 200 {
+		t.Fatalf("change = %d %s", code, raw)
+	}
+	var changed struct {
+		Token string `json:"token"`
+	}
+	_ = json.Unmarshal(raw, &changed)
+	if changed.Token == "" || changed.Token == lin {
+		t.Fatalf("new token = %q", changed.Token)
+	}
+	if code := getJSONAs(t, server.URL+"/v1/auth/me", lin, nil); code != 401 {
+		t.Fatalf("old token = %d", code)
+	}
+	if code := getJSONAs(t, server.URL+"/v1/auth/me", changed.Token, nil); code != 200 {
+		t.Fatalf("new token = %d", code)
+	}
+	if token := loginToken(t, server.URL, "lin", "new-correct-horse"); token == "" {
+		t.Fatal("new password cannot log in")
+	}
+	if code, _ := postJSONAs(t, server.URL+"/v1/auth/change-credential", "",
+		map[string]any{"currentPassword": "x", "newPassword": "new-correct-horse"}); code != 401 {
+		t.Fatalf("unauthenticated = %d", code)
+	}
+}
