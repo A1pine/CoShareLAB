@@ -6,12 +6,14 @@ import { formatCredits, formatDateTime } from "../format";
 import { usePolling } from "../hooks";
 import { useI18n } from "../i18n";
 
-type Tab = "users" | "invites" | "credits" | "platform";
+type Tab = "users" | "invites" | "credits" | "colab" | "platform";
 
 export function Admin() {
   const { t } = useI18n();
   const { user: current } = useAuth();
-  const [tab, setTab] = useState<Tab>("users");
+  const [tab, setTab] = useState<Tab>(() =>
+    new URLSearchParams(window.location.search).has("colab") ? "colab" : "users",
+  );
 
   return (
     <div className="page">
@@ -52,6 +54,15 @@ export function Admin() {
         <button
           type="button"
           role="tab"
+          aria-selected={tab === "colab"}
+          className={`filters__item ${tab === "colab" ? "is-active" : ""}`}
+          onClick={() => setTab("colab")}
+        >
+          {t("admin.tabs.colab")}
+        </button>
+        <button
+          type="button"
+          role="tab"
           aria-selected={tab === "platform"}
           className={`filters__item ${tab === "platform" ? "is-active" : ""}`}
           onClick={() => setTab("platform")}
@@ -66,6 +77,8 @@ export function Admin() {
           <InvitesPanel />
         ) : tab === "credits" ? (
           <CreditsPanel />
+        ) : tab === "colab" ? (
+          <ColabPanel />
         ) : (
           <PlatformPanel />
         ))}
@@ -559,6 +572,220 @@ function CreditsPanel() {
           </table>
         )}
         <p className="panel__aside">{t("admin.credits.hint")}</p>
+      </Panel>
+    </div>
+  );
+}
+
+
+function ColabPanel() {
+  const { t, lang } = useI18n();
+  const state = usePolling(api.adminColab, [lang], 6000);
+  const [notice] = useState(() => new URLSearchParams(window.location.search).get("colab"));
+  const [dev, setDev] = useState({ email: "", label: "", region: "local" });
+  const [busy, setBusy] = useState<string | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const [confirmDisconnect, setConfirmDisconnect] = useState<string | null>(null);
+
+  const run = async (key: string, action: () => Promise<void>) => {
+    setBusy(key);
+    setError(null);
+    try {
+      await action();
+    } catch (cause) {
+      if (cause instanceof ApiError) {
+        setError(cause.action ? `${cause.message} · ${cause.action}` : cause.message);
+      } else {
+        setError(cause instanceof Error ? cause.message : String(cause));
+      }
+    } finally {
+      setBusy(null);
+    }
+  };
+
+  const connect = () =>
+    run("connect", async () => {
+      const response = await api.adminColabConnect();
+      window.location.assign(response.authorizationUrl);
+    });
+
+  const devConnect = async (event: FormEvent) => {
+    event.preventDefault();
+    await run("dev-connect", async () => {
+      await api.adminColabDevConnect(dev);
+      setDev({ email: "", label: "", region: "local" });
+      state.reload();
+    });
+  };
+
+  const probe = (id: string) =>
+    run(`probe:${id}`, async () => {
+      await api.adminColabProbe(id);
+      state.reload();
+    });
+
+  const disconnect = (id: string) =>
+    run(`disconnect:${id}`, async () => {
+      await api.adminColabDisconnect(id);
+      setConfirmDisconnect(null);
+      state.reload();
+    });
+
+  if (state.error && !state.data) return <ErrorState message={state.error} onRetry={state.reload} />;
+  if (!state.data) return <LoadingState />;
+  const { configured, devMode, provider, redirectUrl, scopes, accounts } = state.data;
+
+  const statusTone = (status: string): "live" | "warm" | "bad" | "quiet" => {
+    if (status === "connected") return "live";
+    if (status === "busy") return "warm";
+    if (status === "error" || status === "detached") return "bad";
+    return "quiet";
+  };
+
+  return (
+    <div className="admin-stack">
+      {notice === "connected" && <div className="secret" role="status"><p>{t("admin.colab.connectedNotice")}</p></div>}
+      {notice === "error" && <p className="inline-error" role="alert">{t("admin.colab.errorNotice")}</p>}
+
+      <Panel
+        title={t("admin.colab.title")}
+        subtitle={t("admin.colab.subtitle")}
+        action={<Chip tone={configured ? "live" : "warm"} dot>{configured ? t("admin.colab.configured") : t("admin.colab.notConfigured")}</Chip>}
+      >
+        <div className="colab-auth">
+          <div className="colab-auth__main">
+            {configured ? (
+              <>
+                <Button variant="primary" onClick={connect} loading={busy === "connect"}>
+                  {busy === "connect" ? t("admin.colab.connecting") : t("admin.colab.connect")}
+                </Button>
+                <p className="panel__aside">{t("admin.colab.oauthHint")}</p>
+              </>
+            ) : (
+              <>
+                <h3 className="colab-auth__heading">{t("admin.colab.configureTitle")}</h3>
+                <p className="panel__aside">{t("admin.colab.configureHint")}</p>
+                <pre className="colab-auth__env">{`COLAB_OAUTH_CLIENT_ID=...
+COLAB_OAUTH_CLIENT_SECRET=...
+COLAB_OAUTH_REDIRECT_URL=${redirectUrl}`}</pre>
+              </>
+            )}
+            <p className="panel__aside">{t("admin.colab.identityHint")}</p>
+          </div>
+
+          <dl className="definition definition--tight colab-auth__meta">
+            <div><dt>{t("admin.colab.provider")}</dt><dd>{provider}</dd></div>
+            <div><dt>{t("admin.colab.redirect")}</dt><dd className="mono">{redirectUrl}</dd></div>
+            <div><dt>{t("admin.colab.scopes")}</dt><dd className="mono">{scopes.join(" ")}</dd></div>
+          </dl>
+        </div>
+
+        {!configured && (
+          <div className="colab-dev">
+            <h3 className="colab-auth__heading">{t("admin.colab.devTitle")}</h3>
+            {devMode ? (
+              <>
+                <p className="panel__aside">{t("admin.colab.devHint")}</p>
+                <form className="user-create" onSubmit={devConnect}>
+                  <label className="field">
+                    <span className="field__label">{t("admin.colab.devEmail")}</span>
+                    <input
+                      className="input"
+                      type="email"
+                      value={dev.email}
+                      onChange={(event) => setDev({ ...dev, email: event.target.value })}
+                      required
+                    />
+                  </label>
+                  <label className="field">
+                    <span className="field__label">{t("admin.colab.devLabel")}</span>
+                    <input
+                      className="input"
+                      value={dev.label}
+                      onChange={(event) => setDev({ ...dev, label: event.target.value })}
+                    />
+                  </label>
+                  <label className="field">
+                    <span className="field__label">{t("admin.colab.devRegion")}</span>
+                    <input
+                      className="input"
+                      value={dev.region}
+                      onChange={(event) => setDev({ ...dev, region: event.target.value })}
+                    />
+                  </label>
+                  <Button type="submit" variant="primary" loading={busy === "dev-connect"}>
+                    {t("admin.colab.devConnect")}
+                  </Button>
+                </form>
+              </>
+            ) : (
+              <p className="panel__aside">{t("admin.colab.devDisabled")}</p>
+            )}
+          </div>
+        )}
+      </Panel>
+
+      {error && <p className="inline-error" role="alert">{t("admin.colab.error")}: {error}</p>}
+
+      <Panel title={t("admin.colab.accounts")} subtitle={t("admin.colab.accountsHint")} className="table-panel">
+        {accounts.length === 0 ? (
+          <EmptyState>{t("admin.colab.empty")}</EmptyState>
+        ) : (
+          <table className="data-table">
+            <thead>
+              <tr>
+                <th>{t("admin.colab.accounts")}</th>
+                <th>{t("admin.colab.region")}</th>
+                <th>{t("admin.users.status")}</th>
+                <th className="is-numeric">{t("admin.colab.credits")}</th>
+                <th className="is-numeric">{t("admin.colab.sessions")}</th>
+                <th>{t("admin.colab.lastProbe")}</th>
+                <th>{t("admin.users.actions")}</th>
+              </tr>
+            </thead>
+            <tbody>
+              {accounts.map((account) => (
+                <tr key={account.id}>
+                  <td>
+                    <span className="table-title">{account.label}</span>
+                    <span className="table-meta mono">{account.email}</span>
+                    <span className="table-meta mono">
+                      {account.mode === "oauth" ? t("admin.colab.modeOauth") : t("admin.colab.modeSimulated")}
+                    </span>
+                  </td>
+                  <td>{account.region}</td>
+                  <td>
+                    <Chip tone={statusTone(account.status)} dot>
+                      {t(`admin.colab.status${account.status.charAt(0).toUpperCase()}${account.status.slice(1)}`)}
+                    </Chip>
+                  </td>
+                  <td className="is-numeric mono">{formatCredits(account.credits, lang)}</td>
+                  <td className="is-numeric mono">{account.activeSessions}</td>
+                  <td className="table-meta">{formatDateTime(account.lastProbeAt, lang)}</td>
+                  <td>
+                    <div className="row-actions">
+                      <Button size="sm" onClick={() => probe(account.id)} loading={busy === `probe:${account.id}`}>
+                        {t("admin.colab.probe")}
+                      </Button>
+                      {confirmDisconnect === account.id ? (
+                        <>
+                          <Button size="sm" variant="danger" onClick={() => disconnect(account.id)} loading={busy === `disconnect:${account.id}`}>
+                            {t("admin.colab.confirmDisconnect")}
+                          </Button>
+                          <Button size="sm" onClick={() => setConfirmDisconnect(null)}>{t("admin.colab.cancel")}</Button>
+                        </>
+                      ) : (
+                        <Button size="sm" variant="danger" onClick={() => setConfirmDisconnect(account.id)}>
+                          {t("admin.colab.disconnect")}
+                        </Button>
+                      )}
+                    </div>
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        )}
       </Panel>
     </div>
   );

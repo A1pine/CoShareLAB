@@ -360,6 +360,30 @@ export interface UserCredits {
   wallet: Money;
 }
 
+export interface ColabAccount {
+  id: string;
+  email: string;
+  label: string;
+  region: string;
+  mode: "oauth" | "simulated";
+  status: string;
+  scopes?: string[];
+  connectedAt: string;
+  lastProbeAt?: string;
+  activeSessions: number;
+  credits: number;
+}
+
+export interface ColabStatus {
+  configured: boolean;
+  devMode: boolean;
+  provider: string;
+  redirectUrl: string;
+  consoleUrl: string;
+  scopes: string[];
+  accounts: ColabAccount[];
+}
+
 export interface CreditsOverview {
   totals: Money;
   users: UserCredits[];
@@ -511,6 +535,26 @@ export const api = {
       method: "POST",
       body: JSON.stringify(payload),
     });
+  },
+  adminColab() {
+    return request<ColabStatus>("/v1/admin/colab");
+  },
+  adminColabConnect() {
+    return request<{ authorizationUrl: string }>("/v1/admin/colab/connect", { method: "POST" });
+  },
+  adminColabDevConnect(payload: { email: string; label: string; region: string }) {
+    return request<ColabAccount>("/v1/admin/colab/dev-connect", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    });
+  },
+  adminColabProbe(id: string) {
+    return request<ColabAccount>(`/v1/admin/colab/accounts/${encodeURIComponent(id)}/probe`, {
+      method: "POST",
+    });
+  },
+  adminColabDisconnect(id: string) {
+    return request<null>(`/v1/admin/colab/accounts/${encodeURIComponent(id)}`, { method: "DELETE" });
   },
   adminCredits() {
     return request<CreditsOverview>("/v1/admin/credits");
