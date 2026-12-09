@@ -1,6 +1,7 @@
-// Command cosharelabd starts the CoShareLAB control plane: the simulated
-// Colab provider, the scheduling engine loop, the JSON/SSE API and the built
-// web console.
+// Command cosharelabd starts the CoShareLAB control plane: accounts, the
+// simulated Colab provider, the scheduling engine, the JSON/SSE API and the
+// built web console. It seeds nothing except the four requested accounts and
+// their personal workspaces.
 package main
 
 import (
@@ -12,11 +13,14 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"path/filepath"
+	"strings"
 	"syscall"
 	"time"
 
 	"github.com/cosharelab/cosharelab/internal/api"
 	"github.com/cosharelab/cosharelab/internal/app"
+	"github.com/cosharelab/cosharelab/internal/auth"
 	"github.com/cosharelab/cosharelab/internal/domain"
 	"github.com/cosharelab/cosharelab/internal/ledger"
 	"github.com/cosharelab/cosharelab/internal/provider"
@@ -30,11 +34,36 @@ func main() {
 	tickEvery := flag.Duration("tick", 900*time.Millisecond, "real interval between scheduler ticks")
 	step := flag.Duration("step", 30*time.Second, "simulated time advanced per tick")
 	providerKind := flag.String("provider", "simulated", "provider adapter")
-	demo := flag.Bool("demo", true, "seed a demo project and jobs")
+	accountsPath := flag.String("accounts", "var/accounts.json", "account database (salted hashes)")
+	credentialsPath := flag.String("credentials", "var/bootstrap-credentials.txt", "one-time credential report for new accounts")
 	flag.Parse()
 
 	logger := slog.New(slog.NewTextHandler(os.Stdout, &slog.HandlerOptions{Level: slog.LevelInfo}))
 	slog.SetDefault(logger)
+
+	accounts, credentials, err := auth.LoadOrCreate(*accountsPath, []auth.Spec{
+		{Username: "admin", DisplayName: "Administrator", Role: auth.RoleAdmin},
+		{Username: "lin", DisplayName: "Lin", Role: auth.RoleMember},
+		{Username: "mei", DisplayName: "Mei", Role: auth.RoleMember},
+		{Username: "ren", DisplayName: "Ren", Role: auth.RoleMember},
+	})
+	if err != nil {
+		logger.Error("accounts", "error", err)
+		os.Exit(1)
+	}
+	if len(credentials) > 0 {
+		if err := writeCredentials(*credentialsPath, credentials); err != nil {
+			logger.Error("write credentials", "error", err)
+			os.Exit(1)
+		}
+		for _, credential := range credentials {
+			logger.Info("bootstrap account", "username", credential.Username,
+				"password", credential.Password, "role", credential.Role)
+		}
+		logger.Info("bootstrap credentials written", "path", *credentialsPath)
+	} else {
+		logger.Info("accounts loaded", "path", *accountsPath, "users", len(accounts.ListUsers()))
+	}
 
 	repo, err := store.New("memory")
 	if err != nil {
@@ -53,14 +82,16 @@ func main() {
 		Repo: repo, Ledger: wallet, Catalog: catalog, Engine: engine, Provider: adapter,
 		Step: *step, DefaultActor: "scheduler",
 	})
-	if *demo {
-		seed(svc, logger)
-		// Warm up so the console opens with a live run and a queued job.
-		for i := 0; i < 6; i++ {
-			if _, err := svc.Tick(context.Background()); err != nil {
-				logger.Error("warm-up tick", "error", err)
-				break
-			}
+
+	for _, user := range accounts.ListUsers() {
+		projectID := "proj_" + user.Username
+		name := strings.TrimSpace(user.DisplayName)
+		if name == "" {
+			name = user.Username
+		}
+		if err := svc.EnsureWorkspace(projectID, name+" Workspace", user.Username, name); err != nil {
+			logger.Error("workspace", "user", user.Username, "error", err)
+			os.Exit(1)
 		}
 	}
 
@@ -89,8 +120,10 @@ func main() {
 	}()
 
 	server := &http.Server{
-		Addr:              *addr,
-		Handler:           api.New(api.Config{Service: svc, StaticDir: *staticDir, Logger: logger}).Handler(),
+		Addr: *addr,
+		Handler: api.New(api.Config{
+			Service: svc, Auth: accounts, StaticDir: *staticDir, Logger: logger,
+		}).Handler(),
 		ReadHeaderTimeout: 5 * time.Second,
 	}
 	go func() {
@@ -108,116 +141,19 @@ func main() {
 	logger.Info("stopped")
 }
 
-// seed creates one polished demo project and four jobs that exercise different
-// service tiers, GPU classes and budgets.
-func seed(svc *app.Service, logger *slog.Logger) {
-	if len(svc.Projects()) > 0 {
-		return
-	}
-	if err := svc.CreateProject(&domain.Project{
-		ID: "proj_northlight", TenantID: "tenant_demo", Name: "Northlight Studio",
-		OwnerID: "u_lin", Members: []domain.Member{
-			{UserID: "u_lin", Name: "Lin", Role: domain.RoleOwner},
-			{UserID: "u_mei", Name: "Mei", Role: domain.RoleAdmin},
-			{UserID: "u_ren", Name: "Ren", Role: domain.RoleMember},
-		},
-		DailyCreditLimit: 120, ConcurrencyLimit: 3,
-		AllowedGPUs: []domain.GPUModel{domain.GPUT4, domain.GPUL4, domain.GPUA100, domain.GPUG4},
-		DefaultQOS:  domain.QOSStandard, RetentionDays: 14, CreatedAt: time.Now(),
-	}); err != nil {
-		logger.Warn("seed project", "error", err)
-		return
-	}
-	if err := svc.Grant("proj_northlight", 240, "ledger.grant"); err != nil {
-		logger.Warn("seed grant", "error", err)
-		return
-	}
-	if err := svc.CreateProject(&domain.Project{
-		ID: "proj_signal", TenantID: "tenant_demo", Name: "Signal Lab",
-		OwnerID: "u_mei", Members: []domain.Member{
-			{UserID: "u_mei", Name: "Mei", Role: domain.RoleOwner},
-			{UserID: "u_lin", Name: "Lin", Role: domain.RoleMember},
-		},
-		DailyCreditLimit: 40, ConcurrencyLimit: 1,
-		AllowedGPUs: []domain.GPUModel{domain.GPUT4, domain.GPUL4},
-		DefaultQOS:  domain.QOSStandard, RetentionDays: 7, CreatedAt: time.Now(),
-	}); err != nil {
-		logger.Warn("seed second project", "error", err)
-	}
-	if err := svc.Grant("proj_signal", 120, "ledger.grant"); err != nil {
-		logger.Warn("seed second grant", "error", err)
-	}
-
-	jobs := []app.SubmitRequest{
-		{
-			QuoteRequest: app.QuoteRequest{
-				ProjectID: "proj_northlight", TemplateID: "video_super_resolution",
-				Resource: domain.ResourcePolicy{
-					GPUPreference: []domain.GPUModel{domain.GPUL4, domain.GPUA100, domain.GPUT4},
-					MinVRAMGB:     24, AllowFallback: true, MaxWaitMinutes: 30,
-				},
-				Execution:  domain.Execution{MaxRuntimeMinutes: 60, SmokeTestSeconds: 2, CheckpointIntervalMins: 5},
-				Budget:     domain.BudgetPolicy{MaxCredits: 8, WarningThreshold: 0.8, AutoStopAtLimit: true},
-				Scheduling: domain.SchedulePolicy{QOS: domain.QOSStandard},
-			},
-			DisplayName: "Reel 04 · 4K restore", SubmittedBy: "u_lin",
-		},
-		{
-			QuoteRequest: app.QuoteRequest{
-				ProjectID: "proj_northlight", TemplateID: "whisper_batch",
-				Resource: domain.ResourcePolicy{
-					GPUPreference: []domain.GPUModel{domain.GPUT4}, MinVRAMGB: 16, AllowFallback: true,
-				},
-				Execution:  domain.Execution{MaxRuntimeMinutes: 28, SmokeTestSeconds: 2, CheckpointIntervalMins: 5},
-				Budget:     domain.BudgetPolicy{MaxCredits: 3, WarningThreshold: 0.8, AutoStopAtLimit: true},
-				Scheduling: domain.SchedulePolicy{QOS: domain.QOSInteractive},
-			},
-			DisplayName: "Interview set · subtitles", SubmittedBy: "u_mei",
-		},
-		{
-			QuoteRequest: app.QuoteRequest{
-				ProjectID: "proj_northlight", TemplateID: "blender_render",
-				Resource: domain.ResourcePolicy{
-					GPUPreference: []domain.GPUModel{domain.GPUL4, domain.GPUT4}, MinVRAMGB: 16, AllowFallback: true,
-				},
-				Execution:  domain.Execution{MaxRuntimeMinutes: 180, SmokeTestSeconds: 2, CheckpointIntervalMins: 10},
-				Budget:     domain.BudgetPolicy{MaxCredits: 9, WarningThreshold: 0.8, AutoStopAtLimit: true},
-				Scheduling: domain.SchedulePolicy{QOS: domain.QOSBatch},
-			},
-			DisplayName: "Product loop · frames 120–480", SubmittedBy: "u_ren",
-		},
-		{
-			QuoteRequest: app.QuoteRequest{
-				ProjectID: "proj_northlight", TemplateID: "comfyui_workflow",
-				Resource: domain.ResourcePolicy{
-					GPUPreference: []domain.GPUModel{domain.GPUL4, domain.GPUA100}, MinVRAMGB: 24,
-					AllowFallback: false, AllowPreemption: true,
-				},
-				Execution:  domain.Execution{MaxRuntimeMinutes: 60, SmokeTestSeconds: 2, CheckpointIntervalMins: 5},
-				Budget:     domain.BudgetPolicy{MaxCredits: 4, WarningThreshold: 0.8, AutoStopAtLimit: true},
-				Scheduling: domain.SchedulePolicy{QOS: domain.QOSOpportunistic},
-			},
-			DisplayName: "Storyboard variations", SubmittedBy: "u_lin",
-		},
-	}
-	for _, request := range jobs {
-		if _, err := svc.Submit(request); err != nil {
-			logger.Warn("seed job", "name", request.DisplayName, "error", err)
+func writeCredentials(path string, credentials []auth.Credential) error {
+	if dir := filepath.Dir(path); dir != "." {
+		if err := os.MkdirAll(dir, 0o700); err != nil {
+			return err
 		}
 	}
-	if _, err := svc.Submit(app.SubmitRequest{
-		QuoteRequest: app.QuoteRequest{
-			ProjectID: "proj_signal", TemplateID: "whisper_batch",
-			Resource: domain.ResourcePolicy{
-				GPUPreference: []domain.GPUModel{domain.GPUT4}, MinVRAMGB: 16, AllowFallback: true,
-			},
-			Execution:  domain.Execution{MaxRuntimeMinutes: 25, SmokeTestSeconds: 2, CheckpointIntervalMins: 5},
-			Budget:     domain.BudgetPolicy{MaxCredits: 2.5, WarningThreshold: 0.8, AutoStopAtLimit: true},
-			Scheduling: domain.SchedulePolicy{QOS: domain.QOSInteractive},
-		},
-		DisplayName: "Podcast batch · 12 episodes", SubmittedBy: "u_mei",
-	}); err != nil {
-		logger.Warn("seed signal job", "error", err)
+	var builder strings.Builder
+	builder.WriteString("# CoShareLAB bootstrap credentials\n")
+	builder.WriteString("# Generated once. Change the passwords after the first sign-in.\n")
+	builder.WriteString(fmt.Sprintf("# %s\n\n", time.Now().Format(time.RFC3339)))
+	builder.WriteString("role\tusername\tpassword\n")
+	for _, credential := range credentials {
+		builder.WriteString(fmt.Sprintf("%s\t%s\t%s\n", credential.Role, credential.Username, credential.Password))
 	}
-	fmt.Println("seeded project proj_northlight with", len(jobs), "jobs")
+	return os.WriteFile(path, []byte(builder.String()), 0o600)
 }
