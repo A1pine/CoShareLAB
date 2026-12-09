@@ -598,6 +598,10 @@ function ColabPanel() {
   const [dev, setDev] = useState({ email: "", label: "", region: "local", proxyId: "" });
   const [busy, setBusy] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [manual, setManual] = useState<{ authorizationUrl: string; callbackUrl: string; command: string } | null>(null);
+  const [manualLink, setManualLink] = useState("");
+  const [manualDone, setManualDone] = useState(false);
+  const [copied, setCopied] = useState<string | null>(null);
   const [confirmDisconnect, setConfirmDisconnect] = useState<string | null>(null);
 
   const run = async (key: string, action: () => Promise<void>) => {
@@ -627,6 +631,36 @@ function ColabPanel() {
     await run("dev-connect", async () => {
       await api.adminColabDevConnect({ ...dev, proxyId: dev.proxyId || undefined });
       setDev({ email: "", label: "", region: "local", proxyId: "" });
+      state.reload();
+    });
+  };
+
+  const copy = async (value: string, key: string) => {
+    try {
+      await navigator.clipboard.writeText(value);
+    } catch {
+      // Clipboard may be blocked; the value is still visible for manual copy.
+    }
+    setCopied(key);
+    window.setTimeout(() => setCopied(null), 1600);
+  };
+
+  const startManual = () =>
+    run("manual-start", async () => {
+      const response = await api.adminColabManualStart();
+      setManual(response);
+      setManualDone(false);
+      setManualLink("");
+    });
+
+  const completeManual = async (event: FormEvent) => {
+    event.preventDefault();
+    if (!manualLink.trim()) return;
+    await run("manual-complete", async () => {
+      await api.adminColabManualComplete(manualLink.trim());
+      setManual(null);
+      setManualLink("");
+      setManualDone(true);
       state.reload();
     });
   };
@@ -698,6 +732,64 @@ COLAB_OAUTH_REDIRECT_URL=${redirectUrl}`}</pre>
             <div><dt>{t("admin.colab.scopes")}</dt><dd className="mono">{scopes.join(" ")}</dd></div>
           </dl>
         </div>
+
+        {configured && (
+          <div className="manual-auth">
+            <h3 className="colab-auth__heading">{t("admin.colab.manualTitle")}</h3>
+            <p className="panel__aside">{t("admin.colab.manualHint")}</p>
+
+            {manualDone && <p className="manual-done" role="status">{t("admin.colab.manualDone")}</p>}
+
+            {!manual ? (
+              <Button variant="primary" onClick={startManual} loading={busy === "manual-start"}>
+                {t("admin.colab.manualGenerate")}
+              </Button>
+            ) : (
+              <div className="manual-auth__steps">
+                <p>{t("admin.colab.manualStep1")}</p>
+                <div className="manual-command">
+                  <code>{manual.command}</code>
+                  <Button size="sm" onClick={() => copy(manual.command, "command")}>
+                    {copied === "command" ? t("admin.colab.copied") : t("admin.colab.copy")}
+                  </Button>
+                </div>
+                <div className="row-actions">
+                  <Button
+                    size="sm"
+                    onClick={() => window.open(manual.authorizationUrl, "_blank", "noopener,noreferrer")}
+                  >
+                    {t("admin.colab.manualOpen")}
+                  </Button>
+                  <Button size="sm" onClick={startManual} loading={busy === "manual-start"}>
+                    {t("admin.colab.manualRegenerate")}
+                  </Button>
+                </div>
+
+                <p>{t("admin.colab.manualStep2")}</p>
+                <div className="manual-command">
+                  <code>{manual.callbackUrl}</code>
+                  <Button size="sm" onClick={() => copy(manual.callbackUrl, "callback")}>
+                    {copied === "callback" ? t("admin.colab.copied") : t("admin.colab.copy")}
+                  </Button>
+                </div>
+
+                <p>{t("admin.colab.manualStep3")}</p>
+                <form className="manual-complete" onSubmit={completeManual}>
+                  <input
+                    className="input mono"
+                    value={manualLink}
+                    placeholder={t("admin.colab.manualPastePlaceholder")}
+                    onChange={(event) => setManualLink(event.target.value)}
+                    aria-label={t("admin.colab.manualPaste")}
+                  />
+                  <Button type="submit" variant="primary" loading={busy === "manual-complete"}>
+                    {busy === "manual-complete" ? t("admin.colab.manualCompleting") : t("admin.colab.manualComplete")}
+                  </Button>
+                </form>
+              </div>
+            )}
+          </div>
+        )}
 
         {!configured && (
           <div className="colab-dev">

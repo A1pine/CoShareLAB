@@ -592,6 +592,18 @@ export const api = {
       body: JSON.stringify(payload),
     });
   },
+  adminColabManualStart() {
+    return request<{ authorizationUrl: string; callbackUrl: string; command: string }>(
+      "/v1/admin/colab/manual/start",
+      { method: "POST" },
+    );
+  },
+  adminColabManualComplete(callbackUrl: string) {
+    return request<ColabAccount>("/v1/admin/colab/manual/complete", {
+      method: "POST",
+      body: JSON.stringify({ callbackUrl }),
+    });
+  },
   adminColabProbe(id: string) {
     return request<ColabAccount>(`/v1/admin/colab/accounts/${encodeURIComponent(id)}/probe`, {
       method: "POST",
