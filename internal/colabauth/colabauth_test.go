@@ -139,3 +139,48 @@ func TestDevConnection(t *testing.T) {
 		t.Fatalf("disabled = %v", err)
 	}
 }
+
+func TestManualAuthorizationState(t *testing.T) {
+	tokenURL, userInfoURL := fakeGoogle(t)
+	service := colabauth.New(colabauth.Config{
+		ClientID: "client", AuthURL: "https://accounts.example/auth",
+		TokenURL: tokenURL, UserInfoURL: userInfoURL,
+	}, provider.NewSimulator(provider.Config{}))
+
+	authURL, err := service.StartManual("admin")
+	if err != nil {
+		t.Fatalf("manual start: %v", err)
+	}
+	parsed, _ := url.Parse(authURL)
+	state := parsed.Query().Get("state")
+	if state == "" || !service.ManualState(state) {
+		t.Fatalf("manual state missing: %q", state)
+	}
+
+	automatic, _ := service.Start("admin")
+	automaticState := mustState(t, automatic)
+	if service.ManualState(automaticState) {
+		t.Fatal("automatic state must not be manual")
+	}
+
+	account, err := service.Complete(context.Background(), "code_ok", state)
+	if err != nil || account.Mode != "oauth" {
+		t.Fatalf("manual complete = %+v %v", account, err)
+	}
+	if service.ManualState(state) {
+		t.Fatal("manual state must be consumed")
+	}
+}
+
+func mustState(t *testing.T, raw string) string {
+	t.Helper()
+	parsed, err := url.Parse(raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	state := parsed.Query().Get("state")
+	if state == "" {
+		t.Fatal("state missing")
+	}
+	return state
+}

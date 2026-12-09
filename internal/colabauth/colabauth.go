@@ -66,6 +66,7 @@ type record struct {
 type oauthState struct {
 	verifier  string
 	admin     string
+	manual    bool
 	createdAt time.Time
 }
 
@@ -191,8 +192,20 @@ func (s *Service) Accounts() []Account {
 	return accounts
 }
 
-// Start creates an authorization URL and returns it with the state token.
+// Start creates an automatic authorization URL. The callback completes the
+// exchange immediately.
 func (s *Service) Start(admin string) (string, error) {
+	return s.start(admin, false)
+}
+
+// StartManual creates an authorization URL whose callback page shows the
+// callback link instead of completing the exchange. The admin pastes the link
+// back for ManualComplete.
+func (s *Service) StartManual(admin string) (string, error) {
+	return s.start(admin, true)
+}
+
+func (s *Service) start(admin string, manual bool) (string, error) {
 	if !s.Configured() {
 		return "", ErrNotConfigured
 	}
@@ -208,7 +221,7 @@ func (s *Service) Start(admin string) (string, error) {
 	challenge := base64.RawURLEncoding.EncodeToString(sum[:])
 
 	s.mu.Lock()
-	s.states[state] = oauthState{verifier: verifier, admin: admin, createdAt: s.now()}
+	s.states[state] = oauthState{verifier: verifier, admin: admin, manual: manual, createdAt: s.now()}
 	s.mu.Unlock()
 
 	query := url.Values{}
@@ -223,6 +236,14 @@ func (s *Service) Start(admin string) (string, error) {
 	query.Set("prompt", "consent")
 	query.Set("include_granted_scopes", "true")
 	return s.cfg.AuthURL + "?" + query.Encode(), nil
+}
+
+// ManualState reports whether a pending state was created for manual copy-back.
+func (s *Service) ManualState(state string) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	pending, ok := s.states[state]
+	return ok && pending.manual && !s.now().After(pending.createdAt.Add(10*time.Minute))
 }
 
 // Complete exchanges an authorization code and registers the account.
