@@ -351,6 +351,56 @@ func (s *Simulator) fencedLocked(ref SessionRef) (*RemoteSession, error) {
 	return session, nil
 }
 
+// AddAccount registers a runtime-authenticated account. It is idempotent only
+// in the sense that a duplicate ID is rejected; the caller checks first.
+func (s *Simulator) AddAccount(config AccountConfig) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if config.ID == "" {
+		return fmt.Errorf("provider: account id is required")
+	}
+	if _, exists := s.accounts[config.ID]; exists {
+		return fmt.Errorf("provider: account %q already exists", config.ID)
+	}
+	eligible := config.Eligible
+	if len(eligible) == 0 {
+		eligible = allGPUModels()
+	}
+	credits := config.Credits
+	if credits == 0 {
+		credits = 100
+	}
+	copied := config
+	copied.Eligible = append([]domain.GPUModel(nil), eligible...)
+	s.accounts[config.ID] = &simAccount{config: copied, credits: credits}
+	s.order = append(s.order, config.ID)
+	return nil
+}
+
+// RemoveAccount unregisters an account. An account with live sessions cannot be
+// removed; draining it first prevents orphaned GPUs.
+func (s *Simulator) RemoveAccount(accountID string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if _, exists := s.accounts[accountID]; !exists {
+		return fmt.Errorf("provider: account %q not found", accountID)
+	}
+	for _, session := range s.sessions {
+		if session.AccountID == accountID {
+			return fmt.Errorf("provider: account %q has active sessions", accountID)
+		}
+	}
+	delete(s.accounts, accountID)
+	order := make([]string, 0, len(s.order))
+	for _, id := range s.order {
+		if id != accountID {
+			order = append(order, id)
+		}
+	}
+	s.order = order
+	return nil
+}
+
 func (s *Simulator) releaseLocked(session *RemoteSession) {
 	s.stock[session.GPU]++
 	delete(s.sessions, session.ID)

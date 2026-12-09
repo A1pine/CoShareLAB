@@ -153,6 +153,14 @@ type RemoteSession struct {
 	FencingToken   string          `json:"-"`
 }
 
+// AccountAdmin is implemented by providers that can register accounts at
+// runtime. The admin console uses it after a Colab account is authenticated.
+type AccountAdmin interface {
+	Adapter
+	AddAccount(config AccountConfig) error
+	RemoveAccount(accountID string) error
+}
+
 // Adapter is the provider port. Every mutating call must carry a complete
 // SessionRef and be idempotent for a given idempotency key.
 type Adapter interface {
