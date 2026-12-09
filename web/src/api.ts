@@ -397,6 +397,22 @@ export interface ProxyPool {
   summary: ProxySummary;
 }
 
+export interface ColabCLIStatus {
+  installed: boolean;
+  binary: string;
+  version?: string;
+  authMode: string;
+  oauthConfig?: string;
+  authenticated: boolean;
+  email?: string;
+  usage?: string;
+  error?: string;
+  installCommand: string;
+  loginCommand: string;
+  verifyCommand: string;
+  checkedAt: string;
+}
+
 export interface ColabAccount {
   id: string;
   email: string;
@@ -588,6 +604,15 @@ export const api = {
   },
   adminColabDevConnect(payload: { email: string; label: string; region: string; proxyId?: string }) {
     return request<ColabAccount>("/v1/admin/colab/dev-connect", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    });
+  },
+  adminColabCLI() {
+    return request<ColabCLIStatus>("/v1/admin/colab/cli");
+  },
+  adminColabCLIConnect(payload: { label: string; proxyId?: string }) {
+    return request<ColabAccount>("/v1/admin/colab/cli/connect", {
       method: "POST",
       body: JSON.stringify(payload),
     });

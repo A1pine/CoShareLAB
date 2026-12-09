@@ -592,6 +592,7 @@ function CreditsPanel() {
 function ColabPanel() {
   const { t, lang } = useI18n();
   const state = usePolling(api.adminColab, [lang], 6000);
+  const cliState = usePolling(api.adminColabCLI, [lang], 60000);
   const proxiesState = usePolling(api.adminProxies, [lang], 8000);
   const proxies = proxiesState.data?.proxies ?? [];
   const [notice] = useState(() => new URLSearchParams(window.location.search).get("colab"));
@@ -601,6 +602,7 @@ function ColabPanel() {
   const [manual, setManual] = useState<{ authorizationUrl: string; callbackUrl: string; command: string } | null>(null);
   const [manualLink, setManualLink] = useState("");
   const [manualDone, setManualDone] = useState(false);
+  const [cliDone, setCliDone] = useState(false);
   const [copied, setCopied] = useState<string | null>(null);
   const [confirmDisconnect, setConfirmDisconnect] = useState<string | null>(null);
 
@@ -644,6 +646,15 @@ function ColabPanel() {
     setCopied(key);
     window.setTimeout(() => setCopied(null), 1600);
   };
+
+  const connectCLI = () =>
+    run("cli-connect", async () => {
+      const email = cliState.data?.email ?? "";
+      await api.adminColabCLIConnect({ label: email || "Colab CLI" });
+      setCliDone(true);
+      state.reload();
+      cliState.reload();
+    });
 
   const startManual = () =>
     run("manual-start", async () => {
@@ -733,11 +744,101 @@ COLAB_OAUTH_REDIRECT_URL=${redirectUrl}`}</pre>
           </dl>
         </div>
 
-        {configured && (
-          <div className="manual-auth">
+        <div className="cli-auth">
+          <h3 className="colab-auth__heading">{t("admin.colab.cliTitle")}</h3>
+          <p className="panel__aside">{t("admin.colab.cliHint")}</p>
+
+          {cliState.error && !cliState.data && (
+            <p className="inline-error" role="alert">{t("admin.colab.cliError")}: {cliState.error}</p>
+          )}
+          {!cliState.data && cliState.loading && (
+            <p className="panel__aside">{t("admin.colab.cliChecking")}</p>
+          )}
+
+          {cliState.data && (
+            <>
+              <div className="cli-status">
+                <Chip tone={cliState.data.installed ? "live" : "bad"} dot>
+                  {cliState.data.installed ? t("admin.colab.cliInstalled") : t("admin.colab.cliMissing")}
+                </Chip>
+                <Chip tone={cliState.data.authenticated ? "live" : "warm"} dot>
+                  {cliState.data.authenticated ? t("admin.colab.cliAuthenticated") : t("admin.colab.cliNotAuthenticated")}
+                </Chip>
+                {cliDone && <span className="cli-done">{t("admin.colab.cliDone")}</span>}
+              </div>
+
+              <dl className="definition definition--tight cli-meta">
+                <div><dt>{t("admin.colab.cliVersion")}</dt><dd>{cliState.data.version || "—"}</dd></div>
+                <div><dt>{t("admin.colab.cliAuthMode")}</dt><dd className="mono">{cliState.data.authMode}</dd></div>
+                <div><dt>{t("admin.colab.cliEmail")}</dt><dd className="mono">{cliState.data.email || t("admin.colab.cliNoEmail")}</dd></div>
+              </dl>
+
+              {!cliState.data.installed && (
+                <>
+                  <p className="panel__aside">{t("admin.colab.cliMissingHint")}</p>
+                  <CommandBlock
+                    label={t("admin.colab.cliInstall")}
+                    value={cliState.data.installCommand}
+                    copyKey="cli-install"
+                    copied={copied}
+                    onCopy={copy}
+                  />
+                </>
+              )}
+
+              {cliState.data.installed && (
+                <>
+                  <p className="panel__aside">{t("admin.colab.cliAuthHint")}</p>
+                  <CommandBlock
+                    label={t("admin.colab.cliLogin")}
+                    value={cliState.data.loginCommand}
+                    copyKey="cli-login"
+                    copied={copied}
+                    onCopy={copy}
+                  />
+                  <CommandBlock
+                    label={t("admin.colab.cliVerify")}
+                    value={cliState.data.verifyCommand}
+                    copyKey="cli-verify"
+                    copied={copied}
+                    onCopy={copy}
+                  />
+                </>
+              )}
+
+              {cliState.data.usage && (
+                <>
+                  <p className="colab-auth__heading">{t("admin.colab.cliUsage")}</p>
+                  <pre className="cli-output">{cliState.data.usage}</pre>
+                </>
+              )}
+
+              {cliState.data.error && (
+                <p className="panel__aside">{cliState.data.error}</p>
+              )}
+
+              <div className="row-actions">
+                <Button size="sm" onClick={cliState.reload} loading={cliState.loading}>
+                  {t("admin.colab.cliRefresh")}
+                </Button>
+                {cliState.data.authenticated && (
+                  <Button size="sm" variant="primary" onClick={connectCLI} loading={busy === "cli-connect"}>
+                    {busy === "cli-connect" ? t("admin.colab.cliConnecting") : t("admin.colab.cliConnect")}
+                  </Button>
+                )}
+              </div>
+            </>
+          )}
+        </div>
+
+        <div className="manual-auth">
             <h3 className="colab-auth__heading">{t("admin.colab.manualTitle")}</h3>
             <p className="panel__aside">{t("admin.colab.manualHint")}</p>
 
+            {!configured ? (
+              <p className="panel__aside">{t("admin.colab.manualNeedsOAuth")}</p>
+            ) : (
+              <>
             {manualDone && <p className="manual-done" role="status">{t("admin.colab.manualDone")}</p>}
 
             {!manual ? (
@@ -788,8 +889,9 @@ COLAB_OAUTH_REDIRECT_URL=${redirectUrl}`}</pre>
                 </form>
               </div>
             )}
+              </>
+            )}
           </div>
-        )}
 
         {!configured && (
           <div className="colab-dev">
@@ -934,6 +1036,34 @@ COLAB_OAUTH_REDIRECT_URL=${redirectUrl}`}</pre>
   );
 }
 
+
+
+function CommandBlock({
+  label,
+  value,
+  copyKey,
+  copied,
+  onCopy,
+}: {
+  label: string;
+  value: string;
+  copyKey: string;
+  copied: string | null;
+  onCopy: (value: string, key: string) => void;
+}) {
+  const { t } = useI18n();
+  return (
+    <div className="cli-command">
+      <span className="field__label">{label}</span>
+      <div className="manual-command">
+        <code>{value}</code>
+        <Button size="sm" onClick={() => onCopy(value, copyKey)}>
+          {copied === copyKey ? t("admin.colab.copied") : t("admin.colab.copy")}
+        </Button>
+      </div>
+    </div>
+  );
+}
 
 function ProxyPanel() {
   const { t, lang } = useI18n();

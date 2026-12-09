@@ -3060,3 +3060,45 @@ p {
     align-items: stretch;
   }
 }
+
+.cli-auth {
+  border-top: 1px dashed var(--line-strong);
+  margin-top: 18px;
+  padding-top: 16px;
+}
+
+.cli-status {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 8px 0;
+  flex-wrap: wrap;
+}
+
+.cli-done {
+  font-size: 11px;
+  color: var(--green);
+}
+
+.cli-meta {
+  margin: 8px 0;
+}
+
+.cli-output {
+  max-height: 220px;
+  overflow: auto;
+  margin: 6px 0 10px;
+  padding: 10px 12px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: rgba(23, 21, 15, 0.04);
+  font-family: var(--mono);
+  font-size: 10.5px;
+  line-height: 1.5;
+  white-space: pre-wrap;
+  color: var(--ink-2);
+}
+
+.cli-command {
+  margin-top: 6px;
+}
