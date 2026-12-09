@@ -38,6 +38,11 @@ each account receives its own empty workspace with 100 starting credits.
 Open <http://localhost:5173>, sign in, and use **Admin → Users & accounts** to create, disable,
 re-role, reset or delete accounts. `var/` is intentionally untracked.
 
+**Self-registration is enabled by default and requires an invite code.** Admins create codes under
+**Admin → Invite codes** (uses, expiry, note); the full code is shown once and only its hash is
+stored. The login screen exposes a "Create an account" flow that consumes the code and provisions
+a personal workspace. Disable the flow with `-registration=false`.
+
 Production-style single binary:
 
 ```sh
@@ -47,7 +52,7 @@ cd .. && go build -o bin/cosharelabd ./cmd/cosharelabd
 ```
 
 Flags: `-addr`, `-static`, `-tick` (real interval, default 900 ms), `-step` (simulated time per
-tick, default 30 s), `-provider`, `-accounts`, `-credentials`.
+tick, default 30 s), `-provider`, `-accounts`, `-credentials`, `-registration` (default true).
 
 If port 8080 is taken, start the API with `-addr :8081` and the console with
 `VITE_API_TARGET=http://127.0.0.1:8081 npm run dev`.
@@ -69,6 +74,8 @@ If port 8080 is taken, start the API with `-addr :8081` and the console with
 | Disabling or deleting an account revokes its token | `auth.UpdateUser` / `DeleteUser` | `auth/auth_test.go` |
 | Users only reach their own projects and jobs | `api.canAccessProject` | `api/server_test.go` |
 | Only admins can open the user directory | `api.requireAdmin` | `api/server_test.go` |
+| Invite codes are hashed, expiring and use-limited | `auth.CreateInvite` / `Register` | `auth/auth_test.go` |
+| Self-registration is closed when disabled | `auth.ErrRegistrationClosed` | `auth/auth_test.go` |
 
 ## API
 

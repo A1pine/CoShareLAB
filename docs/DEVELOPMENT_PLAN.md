@@ -259,5 +259,8 @@ and three members — and no jobs.
 - **Admin console:** dedicated tab for the user directory (create, role, disable/enable, reset,
   delete with confirmation and one-time password display), plus the existing inventory, session
   and provider pool view.
-- **Frontend:** login screen, stored session, automatic 401 sign-out, role-aware navigation and
-  account menu.
+- **Invite registration (default on):** admins create hashed, expiring, use-limited invite codes;
+  the public `POST /v1/auth/register` consumes a code atomically with account creation, provisions
+  a workspace and signs the new member in. `-registration=false` closes the flow.
+- **Frontend:** login and registration screens, stored session, automatic 401 sign-out,
+  role-aware navigation, account menu, and an invite-code tab with one-time code display.
