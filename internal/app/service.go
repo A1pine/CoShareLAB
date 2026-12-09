@@ -24,7 +24,9 @@ import (
 
 // Sentinel errors returned by the service.
 var (
-	ErrNotFound = errors.New("app: not found")
+	ErrNotFound    = errors.New("app: not found")
+	ErrForbidden   = errors.New("app: forbidden")
+	ErrProjectBusy = errors.New("app: project has active jobs")
 )
 
 // ValidationError carries a field-level reason and a concrete next action.
@@ -473,7 +475,7 @@ func (s *Service) EnsureWorkspace(projectID, name, ownerID, displayName string) 
 		displayName = ownerID
 	}
 	project := &domain.Project{
-		ID: projectID, TenantID: "tenant_default", Name: name,
+		ID: projectID, Visibility: domain.VisibilityPrivate, TenantID: "tenant_default", Name: name,
 		OwnerID: ownerID, Members: []domain.Member{{UserID: ownerID, Name: displayName, Role: domain.RoleOwner}},
 		DailyCreditLimit: 100, ConcurrencyLimit: 2,
 		AllowedGPUs: []domain.GPUModel{domain.GPUT4, domain.GPUL4, domain.GPUA100, domain.GPUG4},
@@ -488,6 +490,118 @@ func (s *Service) EnsureWorkspace(projectID, name, ownerID, displayName string) 
 		}
 	}
 	return nil
+}
+
+// ProjectPatch carries optional project edits.
+type ProjectPatch struct {
+	Name        *string
+	Description *string
+	Visibility  *domain.Visibility
+}
+
+// CreateUserProject creates a public or private project owned by the caller.
+// A new project starts with the same 100-credit onboarding grant as a personal
+// workspace so it is immediately usable.
+func (s *Service) CreateUserProject(ownerID, name, description string, visibility domain.Visibility) (*domain.Project, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	ownerID = strings.TrimSpace(ownerID)
+	if ownerID == "" {
+		return nil, ErrForbidden
+	}
+	name = strings.TrimSpace(name)
+	if name == "" || len(name) > 64 {
+		return nil, &ValidationError{Code: "project_name_invalid", Field: "name"}
+	}
+	if len(description) > 500 {
+		return nil, &ValidationError{Code: "project_description_invalid", Field: "description"}
+	}
+	if visibility == "" {
+		visibility = domain.VisibilityPrivate
+	}
+	if visibility != domain.VisibilityPrivate && visibility != domain.VisibilityPublic {
+		return nil, &ValidationError{Code: "project_visibility_invalid", Field: "visibility"}
+	}
+	project := &domain.Project{
+		ID: domain.NewID("proj"), Description: strings.TrimSpace(description),
+		Visibility: visibility, TenantID: "tenant_default", Name: name,
+		OwnerID: ownerID, Members: []domain.Member{{UserID: ownerID, Name: ownerID, Role: domain.RoleOwner}},
+		DailyCreditLimit: 100, ConcurrencyLimit: 2,
+		AllowedGPUs: []domain.GPUModel{domain.GPUT4, domain.GPUL4, domain.GPUA100, domain.GPUG4},
+		DefaultQOS:  domain.QOSStandard, RetentionDays: 7, CreatedAt: s.now(),
+	}
+	if err := s.repo.CreateProject(project); err != nil {
+		return nil, err
+	}
+	if _, err := s.ledger.Grant(project.ID, 100, "ledger.grant", s.now()); err != nil {
+		_ = s.repo.DeleteProject(project.ID)
+		return nil, err
+	}
+	return project.Clone(), nil
+}
+
+// UpdateUserProject renames, re-describes or changes visibility. Only the owner
+// may modify a project, including platform admins.
+func (s *Service) UpdateUserProject(projectID, actor string, patch ProjectPatch) (*domain.Project, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	project, ok := s.repo.Project(projectID)
+	if !ok {
+		return nil, ErrNotFound
+	}
+	if project.OwnerID != actor {
+		return nil, ErrForbidden
+	}
+	if patch.Name != nil {
+		name := strings.TrimSpace(*patch.Name)
+		if name == "" || len(name) > 64 {
+			return nil, &ValidationError{Code: "project_name_invalid", Field: "name"}
+		}
+	}
+	if patch.Description != nil && len(*patch.Description) > 500 {
+		return nil, &ValidationError{Code: "project_description_invalid", Field: "description"}
+	}
+	if patch.Visibility != nil && *patch.Visibility != domain.VisibilityPrivate && *patch.Visibility != domain.VisibilityPublic {
+		return nil, &ValidationError{Code: "project_visibility_invalid", Field: "visibility"}
+	}
+	if err := s.repo.UpdateProject(projectID, func(candidate *domain.Project) error {
+		if patch.Name != nil {
+			candidate.Name = strings.TrimSpace(*patch.Name)
+		}
+		if patch.Description != nil {
+			candidate.Description = strings.TrimSpace(*patch.Description)
+		}
+		if patch.Visibility != nil {
+			candidate.Visibility = *patch.Visibility
+		}
+		return nil
+	}); err != nil {
+		return nil, err
+	}
+	updated, _ := s.repo.Project(projectID)
+	return updated, nil
+}
+
+// DeleteUserProject removes one of the caller's projects. Projects with active
+// jobs must be drained first; finished jobs are removed with the project while
+// ledger entries remain for audit.
+func (s *Service) DeleteUserProject(projectID, actor string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	project, ok := s.repo.Project(projectID)
+	if !ok {
+		return ErrNotFound
+	}
+	if project.OwnerID != actor {
+		return ErrForbidden
+	}
+	if s.repo.ActiveJobCount(projectID) > 0 {
+		return ErrProjectBusy
+	}
+	if err := s.repo.DeleteJobsByProject(projectID); err != nil {
+		return err
+	}
+	return s.repo.DeleteProject(projectID)
 }
 
 // CreateProject validates and stores a project.
