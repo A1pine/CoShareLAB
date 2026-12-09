@@ -25,9 +25,11 @@ import (
 	"github.com/cosharelab/cosharelab/internal/colabcli"
 	"github.com/cosharelab/cosharelab/internal/domain"
 	"github.com/cosharelab/cosharelab/internal/ledger"
+	"github.com/cosharelab/cosharelab/internal/notebook"
 	"github.com/cosharelab/cosharelab/internal/provider"
 	"github.com/cosharelab/cosharelab/internal/proxy"
 	"github.com/cosharelab/cosharelab/internal/scheduler"
+	"github.com/cosharelab/cosharelab/internal/shared"
 	"github.com/cosharelab/cosharelab/internal/store"
 )
 
@@ -104,27 +106,6 @@ func main() {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 
-	go func() {
-		ticker := time.NewTicker(*tickEvery)
-		defer ticker.Stop()
-		for {
-			select {
-			case <-ctx.Done():
-				return
-			case <-ticker.C:
-				report, err := svc.Tick(ctx)
-				if err != nil {
-					logger.Error("tick", "error", err)
-					continue
-				}
-				if report.Claimed+report.Completed+report.Failed+report.Expired > 0 {
-					logger.Info("scheduler", "tick", report.Tick, "claimed", report.Claimed,
-						"completed", report.Completed, "failed", report.Failed, "expired", report.Expired)
-				}
-			}
-		}
-	}()
-
 	colabConfig := colabauth.Config{
 		ClientID:     os.Getenv("COLAB_OAUTH_CLIENT_ID"),
 		ClientSecret: os.Getenv("COLAB_OAUTH_CLIENT_SECRET"),
@@ -153,13 +134,40 @@ func main() {
 		OAuthConfig: os.Getenv("COLAB_CLI_OAUTH_CONFIG"),
 	})
 	proxyPool := proxy.New(proxy.Config{IPInfoURL: os.Getenv("PROXY_IPINFO_URL")})
+	sharedFolders := shared.New()
+	notebooks := notebook.New(notebook.Config{
+		Ledger: wallet, Catalog: catalog, Kernel: cli, Shared: sharedFolders, Clock: time.Now,
+	})
 	logger.Info("colab authentication", "oauth", colab.Configured(), "devMode", colab.DevMode(),
 		"redirect", colab.RedirectURL())
+
+	go func() {
+		ticker := time.NewTicker(*tickEvery)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-ticker.C:
+				report, err := svc.Tick(ctx)
+				notebooks.Tick(ctx)
+				if err != nil {
+					logger.Error("tick", "error", err)
+					continue
+				}
+				if report.Claimed+report.Completed+report.Failed+report.Expired > 0 {
+					logger.Info("scheduler", "tick", report.Tick, "claimed", report.Claimed,
+						"completed", report.Completed, "failed", report.Failed, "expired", report.Expired)
+				}
+			}
+		}
+	}()
 
 	server := &http.Server{
 		Addr: *addr,
 		Handler: api.New(api.Config{
-			Service: svc, Auth: accounts, Colab: colab, CLI: cli, SmokeScript: *colabSmokeScript, Proxy: proxyPool,
+			Service: svc, Auth: accounts, Colab: colab, CLI: cli, SmokeScript: *colabSmokeScript,
+			Notebooks: notebooks, Shared: sharedFolders, Proxy: proxyPool,
 			StaticDir: *staticDir, Logger: logger,
 		}).Handler(),
 		ReadHeaderTimeout: 5 * time.Second,
@@ -173,6 +181,7 @@ func main() {
 	}()
 
 	<-ctx.Done()
+	notebooks.StopAll(context.Background())
 	shutdown, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	_ = server.Shutdown(shutdown)
