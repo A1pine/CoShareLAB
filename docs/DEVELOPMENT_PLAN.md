@@ -307,6 +307,10 @@ Admins manage capacity, not projects.
   provider and connected accounts. The primary action is "Sign in with Google".
 - **OAuth:** authorization code + PKCE, single-use state with a 10-minute lifetime, offline refresh
   token sealed with AES-GCM, userinfo lookup for email/name. The callback is public but state-bound.
+- **Manual flow:** `manual/start` marks the state as manual; the public callback renders a page with
+  the full callback URL instead of consuming the code. The admin copies that URL and `manual/complete`
+  validates state/code and performs the exchange. The UI shows a copyable terminal command, the
+  authorization link, the registered redirect URI and a paste field.
 - **Provider registration:** a successful login registers the identity with the provider account
   admin interface. The simulated provider supports runtime add/remove; removal is refused while the
   account owns live sessions.

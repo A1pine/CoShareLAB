@@ -56,7 +56,16 @@ COLAB_CONSOLE_URL=http://127.0.0.1:5173/admin
 ```
 
 The flow is OAuth 2.0 authorization code + PKCE with a single-use state; the user's credential never reaches
-the platform. Proxy probing uses `PROXY_IPINFO_URL` (default `https://ipinfo.io/json`) via the proxy;
+the platform.
+
+For browsers or remote hosts that cannot reach the callback, use **Manual authentication** in the same
+tab: CoShareLAB shows the terminal command, the authorization link and the registered callback URL;
+after Google sign-in the callback page displays the full redirect URL with a copy button. Paste that
+URL back into the console and the backend exchanges the code for tokens.
+
+- `POST /v1/admin/colab/manual/start` returns `authorizationUrl`, `callbackUrl` and a platform command.
+- `POST /v1/admin/colab/manual/complete` accepts the pasted callback URL and validates its
+  `code` + single-use `state` before exchanging it. Proxy probing uses `PROXY_IPINFO_URL` (default `https://ipinfo.io/json`) via the proxy;
 quality combines latency and rolling success rate, and the pool shows egress IP, geo/org and grade. OAuth verifies identity and registers the account with the provider. This iteration's
 runtime is still the simulated provider, so the panel labels that limitation explicitly. When no
 OAuth client exists, `-colab-dev` (default on) exposes an explicitly **simulated** connection so the
@@ -109,6 +118,7 @@ If port 8080 is taken, start the API with `-addr :8081` and the console with
 | Credit adjustments never touch reserved/spent | `ledger.Adjust` | `ledger/ledger_test.go` |
 | Password changes verify the old password and rotate every token | `auth.ChangePassword` | `auth/auth_test.go` |
 | Colab OAuth uses PKCE and a single-use state | `colabauth.Start` / `Complete` | `colabauth/colabauth_test.go` |
+| Manual callback links are state-bound and single-use | `colabauth.StartManual` / `ManualState` | `colabauth/colabauth_test.go` |
 | Disconnecting an account with live sessions is refused | `colabauth.Disconnect` | `colabauth/colabauth_test.go` |
 | SOCKS5/HTTP proxies are validated and credentials masked | `proxy.Manager.Add` | `proxy/proxy_test.go` |
 | Proxy quality reflects latency and success rate | `proxy.Manager.Test` | `proxy/proxy_test.go` |
