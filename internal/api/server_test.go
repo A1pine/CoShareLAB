@@ -16,6 +16,7 @@ import (
 	"github.com/cosharelab/cosharelab/internal/app"
 	"github.com/cosharelab/cosharelab/internal/auth"
 	"github.com/cosharelab/cosharelab/internal/colabauth"
+	"github.com/cosharelab/cosharelab/internal/colabcli"
 	"github.com/cosharelab/cosharelab/internal/domain"
 	"github.com/cosharelab/cosharelab/internal/ledger"
 	"github.com/cosharelab/cosharelab/internal/provider"
@@ -79,8 +80,9 @@ func newServer(t *testing.T) *httptest.Server {
 		DevMode: true, ConsoleURL: "http://console.test/admin",
 	}, adapter)
 	proxyPool := proxy.New(proxy.Config{Checker: staticChecker{}})
+	cli := colabcli.New(colabcli.Config{Binary: "/missing/colab", Gcloud: "/missing/gcloud", Timeout: time.Second})
 	server := httptest.NewServer(api.New(api.Config{
-		Service: svc, Auth: accounts, Colab: colab, Proxy: proxyPool,
+		Service: svc, Auth: accounts, Colab: colab, CLI: cli, Proxy: proxyPool,
 	}).Handler())
 	t.Cleanup(server.Close)
 
@@ -1179,5 +1181,24 @@ func TestManualColabAuthorizationGuards(t *testing.T) {
 	_ = json.Unmarshal(raw, &body)
 	if body.Error.Code != "colab_callback_invalid" {
 		t.Fatalf("error = %+v", body)
+	}
+}
+
+func TestAdminColabCLIStatusAndGuards(t *testing.T) {
+	server := newServer(t)
+	admin := env.tokens["admin"]
+
+	var status colabcli.Status
+	if code := getJSONAs(t, server.URL+"/v1/admin/colab/cli", admin, &status); code != 200 {
+		t.Fatalf("cli status = %d", code)
+	}
+	if status.Installed || status.Authenticated || status.InstallCommand == "" {
+		t.Fatalf("status = %+v", status)
+	}
+	if code := getJSONAs(t, server.URL+"/v1/admin/colab/cli", env.tokens["lin"], nil); code != 403 {
+		t.Fatalf("member cli = %d", code)
+	}
+	if code, _ := postJSONAs(t, server.URL+"/v1/admin/colab/cli/connect", admin, map[string]any{}); code != 409 {
+		t.Fatalf("connect without cli = %d", code)
 	}
 }

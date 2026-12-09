@@ -23,6 +23,7 @@ import (
 	"github.com/cosharelab/cosharelab/internal/app"
 	"github.com/cosharelab/cosharelab/internal/auth"
 	"github.com/cosharelab/cosharelab/internal/colabauth"
+	"github.com/cosharelab/cosharelab/internal/colabcli"
 	"github.com/cosharelab/cosharelab/internal/domain"
 	"github.com/cosharelab/cosharelab/internal/i18n"
 	"github.com/cosharelab/cosharelab/internal/ledger"
@@ -34,6 +35,7 @@ type Config struct {
 	Service       *app.Service
 	Auth          *auth.Service
 	Colab         *colabauth.Service
+	CLI           *colabcli.Service
 	Proxy         *proxy.Manager
 	StaticDir     string
 	AllowedOrigin string
@@ -45,6 +47,7 @@ type Server struct {
 	svc    *app.Service
 	auth   *auth.Service
 	colab  *colabauth.Service
+	cli    *colabcli.Service
 	proxy  *proxy.Manager
 	mux    *http.ServeMux
 	static string
@@ -64,8 +67,8 @@ func New(cfg Config) *Server {
 	if origin == "" {
 		origin = "*"
 	}
-	s := &Server{svc: cfg.Service, auth: cfg.Auth, colab: cfg.Colab, proxy: cfg.Proxy,
-		mux: http.NewServeMux(), static: cfg.StaticDir, origin: origin, logger: logger}
+	s := &Server{svc: cfg.Service, auth: cfg.Auth, colab: cfg.Colab, cli: cfg.CLI,
+		proxy: cfg.Proxy, mux: http.NewServeMux(), static: cfg.StaticDir, origin: origin, logger: logger}
 	s.routes()
 	return s
 }
@@ -121,6 +124,8 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("POST /v1/admin/colab/dev-connect", s.handleAdminColabDevConnect)
 	s.mux.HandleFunc("POST /v1/admin/colab/manual/start", s.handleAdminColabManualStart)
 	s.mux.HandleFunc("POST /v1/admin/colab/manual/complete", s.handleAdminColabManualComplete)
+	s.mux.HandleFunc("GET /v1/admin/colab/cli", s.handleAdminColabCLI)
+	s.mux.HandleFunc("POST /v1/admin/colab/cli/connect", s.handleAdminColabCLIConnect)
 	s.mux.HandleFunc("POST /v1/admin/colab/accounts/{id}/probe", s.handleAdminColabProbe)
 	s.mux.HandleFunc("DELETE /v1/admin/colab/accounts/{id}", s.handleAdminColabDisconnect)
 	s.mux.HandleFunc("PUT /v1/admin/colab/accounts/{id}/proxy", s.handleAdminColabAssignProxy)
@@ -1176,6 +1181,57 @@ func (s *Server) handleAdminDeleteProxy(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 	w.WriteHeader(http.StatusNoContent)
+}
+
+func (s *Server) handleAdminColabCLI(w http.ResponseWriter, r *http.Request) {
+	if _, ok := s.requireAdmin(w, r); !ok {
+		return
+	}
+	if s.cli == nil {
+		writeJSON(w, http.StatusOK, map[string]any{"installed": false, "authenticated": false, "error": "CLI bridge not configured"})
+		return
+	}
+	writeJSON(w, http.StatusOK, s.cli.Status(r.Context()))
+}
+
+func (s *Server) handleAdminColabCLIConnect(w http.ResponseWriter, r *http.Request) {
+	if _, ok := s.requireAdmin(w, r); !ok || !s.colabConfigured(w, r) {
+		return
+	}
+	if s.cli == nil {
+		writeError(w, http.StatusServiceUnavailable, "colab_cli_missing",
+			s.svc.Translate(localeOf(r), "error.colab_cli_missing.message", nil), "")
+		return
+	}
+	var request struct {
+		Label   string `json:"label"`
+		ProxyID string `json:"proxyId"`
+	}
+	if err := decodeJSON(r, &request); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid_json",
+			s.svc.Translate(localeOf(r), "error.invalid_json.message", nil), "")
+		return
+	}
+	status := s.cli.Status(r.Context())
+	if !status.Installed {
+		writeError(w, http.StatusConflict, "colab_cli_missing",
+			s.svc.Translate(localeOf(r), "error.colab_cli_missing.message", nil), "")
+		return
+	}
+	if !status.Authenticated {
+		writeError(w, http.StatusConflict, "colab_cli_unauthenticated",
+			s.svc.Translate(localeOf(r), "error.colab_cli_unauthenticated.message", nil), "")
+		return
+	}
+	account, err := s.colab.ConnectCLI(status.Email, request.Label, "cli")
+	if err != nil {
+		s.writeError(w, r, err)
+		return
+	}
+	if strings.TrimSpace(request.ProxyID) != "" && s.proxy != nil && s.proxy.Has(request.ProxyID) {
+		account, _ = s.colab.AssignProxy(account.ID, request.ProxyID)
+	}
+	writeJSON(w, http.StatusCreated, account)
 }
 
 func (s *Server) handleAdminColabManualStart(w http.ResponseWriter, r *http.Request) {
