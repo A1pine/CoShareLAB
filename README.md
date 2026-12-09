@@ -58,6 +58,12 @@ COLAB_CONSOLE_URL=http://127.0.0.1:5173/admin
 The flow is OAuth 2.0 authorization code + PKCE with a single-use state; the user's credential never reaches
 the platform.
 
+The same tab also detects the official `google-colab-cli` installed on the backend host. It shows
+whether the CLI is installed/authenticated, the exact install + login commands, its usage output, and
+a **Connect CLI account** action. Supported modes are `adc` (gcloud application-default credentials)
+and `oauth2` (optionally with `COLAB_CLI_OAUTH_CONFIG`). The CLI owns its token; CoShareLAB stores only
+the identity metadata.
+
 For browsers or remote hosts that cannot reach the callback, use **Manual authentication** in the same
 tab: CoShareLAB shows the terminal command, the authorization link and the registered callback URL;
 after Google sign-in the callback page displays the full redirect URL with a copy button. Paste that
@@ -86,7 +92,8 @@ cd .. && go build -o bin/cosharelabd ./cmd/cosharelabd
 
 Flags: `-addr`, `-static`, `-tick` (real interval, default 900 ms), `-step` (simulated time per
 tick, default 30 s), `-provider`, `-accounts`, `-credentials`, `-registration` (default true),
-`-colab-dev` (default true).
+`-colab-dev` (default true). CLI bridge env: `COLAB_CLI_BIN`, `COLAB_CLI_GCLOUD`,
+`COLAB_CLI_AUTH` (`adc`/`oauth2`), `COLAB_CLI_OAUTH_CONFIG`.
 
 If port 8080 is taken, start the API with `-addr :8081` and the console with
 `VITE_API_TARGET=http://127.0.0.1:8081 npm run dev`.
@@ -119,6 +126,7 @@ If port 8080 is taken, start the API with `-addr :8081` and the console with
 | Password changes verify the old password and rotate every token | `auth.ChangePassword` | `auth/auth_test.go` |
 | Colab OAuth uses PKCE and a single-use state | `colabauth.Start` / `Complete` | `colabauth/colabauth_test.go` |
 | Manual callback links are state-bound and single-use | `colabauth.StartManual` / `ManualState` | `colabauth/colabauth_test.go` |
+| CLI detection renders install/login/verify commands | `colabcli.Service.Status` | `colabcli/colabcli_test.go` |
 | Disconnecting an account with live sessions is refused | `colabauth.Disconnect` | `colabauth/colabauth_test.go` |
 | SOCKS5/HTTP proxies are validated and credentials masked | `proxy.Manager.Add` | `proxy/proxy_test.go` |
 | Proxy quality reflects latency and success rate | `proxy.Manager.Test` | `proxy/proxy_test.go` |

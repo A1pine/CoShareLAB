@@ -319,6 +319,11 @@ Admins manage capacity, not projects.
   verification.
 - **Operations:** list, probe external balance/sessions, disconnect with confirmation. OAuth remains
   identity-only until a real Colab runtime adapter replaces the simulator.
+- **CLI bridge:** `internal/colabcli` shells out to the official `google-colab-cli`, detects its
+  version and authentication via `colab --auth <adc|oauth2> usage`, reads the active gcloud account
+  for ADC, and exposes the exact install/login/verify commands. `Connect CLI account` registers the
+  authenticated identity without storing tokens. Env: `COLAB_CLI_BIN`, `COLAB_CLI_GCLOUD`,
+  `COLAB_CLI_AUTH`, `COLAB_CLI_OAUTH_CONFIG`.
 
 ## 14. Proxy pool and IP quality
 
