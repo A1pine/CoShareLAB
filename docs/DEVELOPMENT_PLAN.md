@@ -352,3 +352,27 @@ Admins manage capacity, not projects.
   fresh token for the caller.
 - The header account menu opens a modal with current/new/confirm fields, inline validation and a
   success state. Other devices are signed out; the current device stays signed in.
+
+## 16. Notebook workspace
+
+- **Upload:** the console parses `.ipynb` client-side into code/markdown cells and stores it in a
+  project-scoped notebook. `POST /v1/notebooks`, `PUT /v1/notebooks/{id}`, list/get/delete.
+- **Kernel:** `POST /v1/notebooks/{id}/start` reserves `rate × maxRuntime + 1` (capped by the budget),
+  then runs `colab --auth ... new --gpu T4 --session nb-xxxx`. Cells execute with
+  `colab exec --session ... --file ...`; `stop` releases the remote session and unused hold.
+- **Billing:** a background tick captures actual minutes at the GPU rate and enforces runtime and
+  credit caps. If the remote stop fails, the notebook stays in the running state with an error so
+  teardown can be retried; holds are not silently released.
+- **Permissions:** notebook access follows project visibility (private owner/collaborators, public
+  signed-in users). All project members can edit and run.
+
+## 17. Shared folders and ACL
+
+- **Registry:** admin-owned folders with provider `local` or `gdrive` (a mounted Drive directory),
+  absolute backend path, and per-user `read`/`write` ACL.
+- **Import:** `shared.Manager.ReadFile` enforces ACL, rejects traversal, absolute paths, nested paths
+  and symlink escapes, caps files at 32 MB, and only serves regular files at the folder root.
+- **Notebook import:** `POST /v1/notebooks/{id}/import` reads the ACL-authorized file and uploads it to
+  `/content/<name>` in the running kernel.
+- **Admin UI:** shared-folder creation and ACL grant/revoke; user UI only lists folders granted to
+  that account. Deleting a folder removes the grant registry, not the files on disk.

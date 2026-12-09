@@ -35,6 +35,11 @@ generated passwords. The same one-time report is written to `var/bootstrap-crede
 (mode 0600); account hashes live in `var/accounts.json`. No demo projects or jobs are created:
 each account receives its own empty workspace with 100 starting credits.
 
+The console also ships a **Notebook workspace**: upload an `.ipynb`, start a real
+Colab GPU kernel through the authenticated CLI, run cells manually, import files from
+ACL-controlled shared folders and stop the kernel to release the machine. A real T4 run is recorded in
+[`docs/E2E_NOTEBOOK.md`](docs/E2E_NOTEBOOK.md).
+
 Open <http://localhost:5173>, sign in, and use **Admin → Users & accounts** to create, disable,
 re-role, reset or delete accounts. **Admin → Credits** shows platform totals and adjusts each user's
 personal credits; **Admin → Invite codes** issues registration codes. **Admin → Colab auth** connects
@@ -130,6 +135,10 @@ If port 8080 is taken, start the API with `-addr :8081` and the console with
 | Colab OAuth uses PKCE and a single-use state | `colabauth.Start` / `Complete` | `colabauth/colabauth_test.go` |
 | Manual callback links are state-bound and single-use | `colabauth.StartManual` / `ManualState` | `colabauth/colabauth_test.go` |
 | CLI detection renders install/login/verify commands | `colabcli.Service.Status` | `colabcli/colabcli_test.go` |
+| Notebook start holds credits and minutes are captured | `notebook.Manager.Start` / `billLocked` | `notebook/notebook_test.go` |
+| Stopping a notebook releases the kernel and remaining hold | `notebook.Manager.Stop` | `notebook/notebook_test.go` |
+| Shared-folder ACL gates listing and import | `shared.Manager` | `shared/shared_test.go` |
+| Path traversal and symlink escapes are rejected | `shared.Manager.ReadFile` | `shared/shared_test.go` |
 | Disconnecting an account with live sessions is refused | `colabauth.Disconnect` | `colabauth/colabauth_test.go` |
 | SOCKS5/HTTP proxies are validated and credentials masked | `proxy.Manager.Add` | `proxy/proxy_test.go` |
 | Proxy quality reflects latency and success rate | `proxy.Manager.Test` | `proxy/proxy_test.go` |
@@ -252,8 +261,12 @@ cd web && npx tsc --noEmit && npm run build
   projects/jobs (workspaces are recreated with their starting grant).
 - OAuth verifies Google identity only; the runtime adapter remains the deterministic simulator.
   A real Colab Runtime adapter can consume the stored refresh token later.
-- Connected Colab accounts and the proxy pool live in memory; restarting the daemon requires
-  reconnecting them. Proxy IP metadata depends on the configured IP-info endpoint.
+- Connected Colab accounts, notebooks, shared-folder grants and the proxy pool live in memory;
+  restarting the daemon resets them. Authenticated CLI kernel sessions are terminated on shutdown.
+- Shared folders read files from the backend host. `provider=gdrive` means a Drive directory mounted
+  there; direct Google Drive API browsing is not implemented. Only root-level files are importable.
+- Notebook files are limited to 1 MB at upload; cell outputs are stored as text (no rich display data).
+- A notebook kernel is a real Colab session and consumes real credits; stopping releases the VM.
 - Tokens are in-memory only, so restarting the daemon signs every browser out.
 - Object storage, NATS/Postgres, Prometheus and an external watchdog are ports, not deployments.
 - Off-peak scheduling windows, reservations, true dual-GPU migration and admin force-stop are not
