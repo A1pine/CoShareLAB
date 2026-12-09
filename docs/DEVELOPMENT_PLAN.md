@@ -315,3 +315,18 @@ Admins manage capacity, not projects.
   verification.
 - **Operations:** list, probe external balance/sessions, disconnect with confirmation. OAuth remains
   identity-only until a real Colab runtime adapter replaces the simulator.
+
+## 14. Proxy pool and IP quality
+
+- **Pool:** admins add `socks5://`, `socks5h://`, `http://` or `https://` egress proxies with an
+  optional label. Passwords are masked in API responses; raw URLs stay in memory.
+- **Probe:** a real dialer supports HTTP CONNECT and SOCKS5 (including username/credential auth),
+  fetches JSON from `PROXY_IPINFO_URL` and records egress IP, country, city, organization, latency,
+  rolling success rate and last error.
+- **IP quality:** score = latency component (65 %) + success rate (35 %), with a small sub-150 ms
+  bonus; grades are excellent/good/fair/poor, statuses healthy/degraded/down/untested.
+- **Assignment:** every Colab account can select a proxy from the pool (or none). Deleting a proxy
+  that is still assigned is refused; disconnecting an account leaves its proxy available.
+- **Console:** summary strip (total/healthy/degraded/down/average), add form, sortable-feeling table
+  with egress IP, geo/org, latency, success rate, quality grade, probe and guarded delete; the Colab
+  account table has an inline proxy selector.

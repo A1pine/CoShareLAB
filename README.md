@@ -38,7 +38,9 @@ each account receives its own empty workspace with 100 starting credits.
 Open <http://localhost:5173>, sign in, and use **Admin → Users & accounts** to create, disable,
 re-role, reset or delete accounts. **Admin → Credits** shows platform totals and adjusts each user's
 personal credits; **Admin → Invite codes** issues registration codes. **Admin → Colab auth** connects
-managed Google accounts, probes their external balance and disconnects them. Admins do not administer
+managed Google accounts, probes their external balance and disconnects them. **Admin → Proxy pool**
+manages SOCKS5/HTTP egress proxies, probes their public IP, latency and reliability, and assigns one
+to each Colab account. Admins do not administer
 other users' projects. `var/` is intentionally untracked.
 
 ### Google/Colab authorization
@@ -53,8 +55,9 @@ COLAB_CONSOLE_URL=http://127.0.0.1:5173/admin
 # optional: COLAB_OAUTH_SCOPES=openid,email,profile
 ```
 
-The flow is OAuth 2.0 authorization code + PKCE with a single-use state; the password never reaches
-the platform. OAuth verifies identity and registers the account with the provider. This iteration's
+The flow is OAuth 2.0 authorization code + PKCE with a single-use state; the user's credential never reaches
+the platform. Proxy probing uses `PROXY_IPINFO_URL` (default `https://ipinfo.io/json`) via the proxy;
+quality combines latency and rolling success rate, and the pool shows egress IP, geo/org and grade. OAuth verifies identity and registers the account with the provider. This iteration's
 runtime is still the simulated provider, so the panel labels that limitation explicitly. When no
 OAuth client exists, `-colab-dev` (default on) exposes an explicitly **simulated** connection so the
 probe/list/disconnect workflow can be exercised locally.
@@ -106,6 +109,8 @@ If port 8080 is taken, start the API with `-addr :8081` and the console with
 | Credit adjustments never touch reserved/spent | `ledger.Adjust` | `ledger/ledger_test.go` |
 | Colab OAuth uses PKCE and a single-use state | `colabauth.Start` / `Complete` | `colabauth/colabauth_test.go` |
 | Disconnecting an account with live sessions is refused | `colabauth.Disconnect` | `colabauth/colabauth_test.go` |
+| SOCKS5/HTTP proxies are validated and credentials masked | `proxy.Manager.Add` | `proxy/proxy_test.go` |
+| Proxy quality reflects latency and success rate | `proxy.Manager.Test` | `proxy/proxy_test.go` |
 
 ## API
 
@@ -225,7 +230,8 @@ cd web && npx tsc --noEmit && npm run build
   projects/jobs (workspaces are recreated with their starting grant).
 - OAuth verifies Google identity only; the runtime adapter remains the deterministic simulator.
   A real Colab Runtime adapter can consume the stored refresh token later.
-- Connected Colab accounts live in memory; restarting the daemon requires reconnecting them.
+- Connected Colab accounts and the proxy pool live in memory; restarting the daemon requires
+  reconnecting them. Proxy IP metadata depends on the configured IP-info endpoint.
 - Tokens are in-memory only, so restarting the daemon signs every browser out.
 - Object storage, NATS/Postgres, Prometheus and an external watchdog are ports, not deployments.
 - Off-peak scheduling windows, reservations, true dual-GPU migration and admin force-stop are not
