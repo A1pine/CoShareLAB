@@ -323,6 +323,12 @@ func Default() *Bundle {
 		{"last_admin", "不能停用或删除最后一个管理员", "The last active admin cannot be disabled or removed"},
 		{"cannot_disable_self", "不能停用当前登录的管理员账号", "You cannot disable the account you are signed in with"},
 		{"cannot_delete_self", "不能删除当前登录的管理员账号", "You cannot delete the account you are signed in with"},
+		{"registration_closed", "平台暂未开放自助注册", "Self-registration is currently closed"},
+		{"invite_invalid", "邀请码无效或已被撤销", "The invite code is invalid or revoked"},
+		{"invite_expired", "邀请码已过期", "The invite code has expired"},
+		{"invite_exhausted", "邀请码的使用次数已用完", "The invite code has no uses left"},
+		{"weak_password", "密码至少需要 8 个字符", "The password must be at least 8 characters"},
+		{"invalid_username", "用户名需为 3–32 位小写字母、数字、点、横线或下划线", "Usernames use 3-32 characters of a-z, 0-9, dot, dash or underscore"},
 	} {
 		add("error."+entry.code+".message", entry.zh, entry.en)
 	}
@@ -343,6 +349,12 @@ func Default() *Bundle {
 		{"checkpoint_failed", "稍后重试，或等待下一次自动保存", "Retry later, or wait for the next automatic checkpoint"},
 		{"session_missing", "刷新任务状态；若持续出现，请重试任务", "Refresh the job; retry the job if it persists"},
 		{"invalid_credentials", "检查用户名和密码，或联系管理员重置密码", "Check the username and password, or ask an admin to reset it"},
+		{"registration_closed", "请向管理员索取邀请码，或等待平台开放注册", "Ask an admin for an invite code, or wait for registration to open"},
+		{"invite_invalid", "向管理员索取新的邀请码", "Ask an admin for a new invite code"},
+		{"invite_expired", "向管理员索取新的邀请码", "Ask an admin for a new invite code"},
+		{"invite_exhausted", "向管理员索取新的邀请码", "Ask an admin for a new invite code"},
+		{"weak_password", "使用至少 8 位、包含字母和数字的密码", "Use at least 8 characters with letters and digits"},
+		{"invalid_username", "使用小写字母开头，可包含数字、点、横线和下划线", "Start with a lowercase letter; digits, dot, dash and underscore are allowed"},
 	} {
 		add("error."+entry.code+".action", entry.zh, entry.en)
 	}

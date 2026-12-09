@@ -15,6 +15,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"regexp"
 	"sort"
 	"strings"
 	"sync"
@@ -60,6 +61,13 @@ var (
 	ErrConflict           = errors.New("auth: username already exists")
 	ErrUserNotFound       = errors.New("auth: user not found")
 	ErrLastAdmin          = errors.New("auth: cannot remove the last active admin")
+	ErrInviteNotFound     = errors.New("auth: invite not found")
+	ErrInviteInvalid      = errors.New("auth: invite code is invalid")
+	ErrInviteExpired      = errors.New("auth: invite code has expired")
+	ErrInviteExhausted    = errors.New("auth: invite code has no uses left")
+	ErrRegistrationClosed = errors.New("auth: self-registration is disabled")
+	ErrWeakPassword       = errors.New("auth: password must be at least 8 characters")
+	ErrInvalidUsername    = errors.New("auth: username must be 3-32 characters of a-z, 0-9, dot, dash or underscore")
 )
 
 const (
@@ -89,6 +97,7 @@ type persistedAccount struct {
 type persistedFile struct {
 	Version  int                `json:"version"`
 	Accounts []persistedAccount `json:"accounts"`
+	Invites  []persistedInvite  `json:"invites,omitempty"`
 }
 
 type session struct {
@@ -96,15 +105,51 @@ type session struct {
 	expiresAt time.Time
 }
 
+// Invite is the public projection of an invitation code. The plaintext code is
+// returned only once, when the admin creates it.
+type Invite struct {
+	ID         string     `json:"id"`
+	CodeHint   string     `json:"codeHint"`
+	Note       string     `json:"note,omitempty"`
+	CreatedBy  string     `json:"createdBy"`
+	CreatedAt  time.Time  `json:"createdAt"`
+	ExpiresAt  *time.Time `json:"expiresAt,omitempty"`
+	MaxUses    int        `json:"maxUses"`
+	Uses       int        `json:"uses"`
+	Revoked    bool       `json:"revoked"`
+	LastUsedAt *time.Time `json:"lastUsedAt,omitempty"`
+}
+
+type inviteRecord struct {
+	Invite
+	CodeHash string
+}
+
+type persistedInvite struct {
+	ID         string     `json:"id"`
+	CodeHash   string     `json:"codeHash"`
+	CodeHint   string     `json:"codeHint"`
+	Note       string     `json:"note,omitempty"`
+	CreatedBy  string     `json:"createdBy"`
+	CreatedAt  time.Time  `json:"createdAt"`
+	ExpiresAt  *time.Time `json:"expiresAt,omitempty"`
+	MaxUses    int        `json:"maxUses"`
+	Uses       int        `json:"uses"`
+	Revoked    bool       `json:"revoked"`
+	LastUsedAt *time.Time `json:"lastUsedAt,omitempty"`
+}
+
 // Service is an in-memory session store backed by a JSON account file.
 type Service struct {
-	mu       sync.Mutex
-	accounts map[string]*account // lower-case username
-	byID     map[string]*account
-	tokens   map[string]session // sha256(token) -> session
-	path     string
-	ttl      time.Duration
-	now      func() time.Time
+	mu           sync.Mutex
+	accounts     map[string]*account // lower-case username
+	byID         map[string]*account
+	invites      map[string]*inviteRecord // sha256(code) -> record
+	tokens       map[string]session       // sha256(token) -> session
+	path         string
+	ttl          time.Duration
+	now          func() time.Time
+	registration bool
 }
 
 // Option customizes a Service, primarily for tests.
@@ -116,16 +161,23 @@ func WithTTL(ttl time.Duration) Option { return func(s *Service) { s.ttl = ttl }
 // WithClock injects a clock for expiry tests.
 func WithClock(now func() time.Time) Option { return func(s *Service) { s.now = now } }
 
+// WithRegistration enables or disables self-registration with invite codes.
+func WithRegistration(enabled bool) Option {
+	return func(s *Service) { s.registration = enabled }
+}
+
 // LoadOrCreate reads accounts from path and creates any missing specs. The
 // returned credentials are non-empty only for accounts created in this call.
 func LoadOrCreate(path string, specs []Spec, options ...Option) (*Service, []Credential, error) {
 	service := &Service{
-		accounts: make(map[string]*account),
-		byID:     make(map[string]*account),
-		tokens:   make(map[string]session),
-		path:     path,
-		ttl:      12 * time.Hour,
-		now:      time.Now,
+		accounts:     make(map[string]*account),
+		byID:         make(map[string]*account),
+		invites:      make(map[string]*inviteRecord),
+		tokens:       make(map[string]session),
+		path:         path,
+		ttl:          12 * time.Hour,
+		now:          time.Now,
+		registration: true,
 	}
 	for _, option := range options {
 		option(service)
@@ -404,6 +456,18 @@ func (s *Service) load() error {
 		s.accounts[username] = account
 		s.byID[entry.ID] = account
 	}
+	for _, entry := range file.Invites {
+		record := &inviteRecord{
+			Invite: Invite{
+				ID: entry.ID, CodeHint: entry.CodeHint, Note: entry.Note,
+				CreatedBy: entry.CreatedBy, CreatedAt: entry.CreatedAt,
+				ExpiresAt: entry.ExpiresAt, MaxUses: entry.MaxUses, Uses: entry.Uses,
+				Revoked: entry.Revoked, LastUsedAt: entry.LastUsedAt,
+			},
+			CodeHash: entry.CodeHash,
+		}
+		s.invites[entry.CodeHash] = record
+	}
 	return nil
 }
 
@@ -420,6 +484,14 @@ func (s *Service) save() error {
 		})
 	}
 	sort.Slice(file.Accounts, func(i, j int) bool { return file.Accounts[i].Username < file.Accounts[j].Username })
+	for _, record := range s.invites {
+		file.Invites = append(file.Invites, persistedInvite{
+			ID: record.ID, CodeHash: record.CodeHash, CodeHint: record.CodeHint,
+			Note: record.Note, CreatedBy: record.CreatedBy, CreatedAt: record.CreatedAt,
+			ExpiresAt: record.ExpiresAt, MaxUses: record.MaxUses, Uses: record.Uses,
+			Revoked: record.Revoked, LastUsedAt: record.LastUsedAt,
+		})
+	}
 	raw, err := json.MarshalIndent(file, "", "  ")
 	if err != nil {
 		return fmt.Errorf("auth: encode accounts: %w", err)
@@ -474,6 +546,151 @@ func (s *Service) revokeUserTokensLocked(username string) {
 			delete(s.tokens, key)
 		}
 	}
+}
+
+// RegistrationEnabled reports whether invite-based self-registration is on.
+func (s *Service) RegistrationEnabled() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.registration
+}
+
+// CreateInvite issues a new invitation code. The plaintext code is returned
+// once; only its hash and a short hint are persisted.
+func (s *Service) CreateInvite(createdBy string, maxUses int, expiresAt *time.Time, note string) (Invite, string, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if maxUses <= 0 {
+		maxUses = 1
+	}
+	var code string
+	for attempt := 0; attempt < 5; attempt++ {
+		candidate, err := newInviteCode()
+		if err != nil {
+			return Invite{}, "", err
+		}
+		if _, exists := s.invites[sha256Hex(candidate)]; !exists {
+			code = candidate
+			break
+		}
+	}
+	if code == "" {
+		return Invite{}, "", fmt.Errorf("auth: could not allocate an invite code")
+	}
+	hint := code
+	if len(hint) > 4 {
+		hint = "••••" + hint[len(hint)-4:]
+	}
+	record := &inviteRecord{
+		Invite: Invite{
+			ID: newID("inv"), CodeHint: hint, Note: strings.TrimSpace(note),
+			CreatedBy: createdBy, CreatedAt: s.now(), ExpiresAt: expiresAt, MaxUses: maxUses,
+		},
+		CodeHash: sha256Hex(code),
+	}
+	s.invites[record.CodeHash] = record
+	if err := s.persistLocked(); err != nil {
+		delete(s.invites, record.CodeHash)
+		return Invite{}, "", err
+	}
+	return record.Invite, code, nil
+}
+
+// ListInvites returns invitation metadata, newest first. Codes stay hidden.
+func (s *Service) ListInvites() []Invite {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	invites := make([]Invite, 0, len(s.invites))
+	for _, record := range s.invites {
+		invites = append(invites, record.Invite)
+	}
+	sort.Slice(invites, func(i, j int) bool {
+		if invites[i].CreatedAt.Equal(invites[j].CreatedAt) {
+			return invites[i].ID < invites[j].ID
+		}
+		return invites[i].CreatedAt.After(invites[j].CreatedAt)
+	})
+	return invites
+}
+
+// RevokeInvite disables an invitation immediately.
+func (s *Service) RevokeInvite(id string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for _, record := range s.invites {
+		if record.ID != id {
+			continue
+		}
+		if !record.Revoked {
+			record.Revoked = true
+			if err := s.persistLocked(); err != nil {
+				record.Revoked = false
+				return err
+			}
+		}
+		return nil
+	}
+	return ErrInviteNotFound
+}
+
+// Register creates an account from a valid invite and signs it in.
+func (s *Service) Register(spec Spec, password, inviteCode string) (string, User, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if !s.registration {
+		return "", User{}, ErrRegistrationClosed
+	}
+	username := normalizeUsername(spec.Username)
+	if !usernamePattern.MatchString(username) {
+		return "", User{}, ErrInvalidUsername
+	}
+	if len(password) < 8 || len(password) > 128 {
+		return "", User{}, ErrWeakPassword
+	}
+	if _, exists := s.accounts[username]; exists {
+		return "", User{}, ErrConflict
+	}
+	record, ok := s.invites[sha256Hex(strings.TrimSpace(inviteCode))]
+	if !ok {
+		return "", User{}, ErrInviteInvalid
+	}
+	now := s.now()
+	if record.Revoked {
+		return "", User{}, ErrInviteInvalid
+	}
+	if record.ExpiresAt != nil && now.After(*record.ExpiresAt) {
+		return "", User{}, ErrInviteExpired
+	}
+	if record.MaxUses > 0 && record.Uses >= record.MaxUses {
+		return "", User{}, ErrInviteExhausted
+	}
+	if spec.Role == "" {
+		spec.Role = RoleMember
+	}
+	if spec.Role != RoleMember {
+		return "", User{}, fmt.Errorf("auth: self-registration can only create members")
+	}
+	account, err := newAccount(spec.Username, spec.DisplayName, RoleMember, password, now)
+	if err != nil {
+		return "", User{}, err
+	}
+	s.accounts[username] = account
+	s.byID[account.User.ID] = account
+	previousUses, previousLast := record.Uses, record.LastUsedAt
+	record.Uses++
+	record.LastUsedAt = &now
+	if err := s.persistLocked(); err != nil {
+		delete(s.accounts, username)
+		delete(s.byID, account.User.ID)
+		record.Uses, record.LastUsedAt = previousUses, previousLast
+		return "", User{}, err
+	}
+	token, err := newToken()
+	if err != nil {
+		return "", User{}, err
+	}
+	s.tokens[tokenKey(token)] = session{username: account.User.Username, expiresAt: now.Add(s.ttl)}
+	return token, account.User, nil
 }
 
 func newAccount(username, displayName string, role Role, password string, now time.Time) (*account, error) {
@@ -531,6 +748,21 @@ func newID(prefix string) string {
 		return fmt.Sprintf("%s_%d", prefix, time.Now().UnixNano())
 	}
 	return prefix + "_" + hex.EncodeToString(raw)
+}
+
+var usernamePattern = regexp.MustCompile(`^[a-z0-9][a-z0-9._-]{2,31}$`)
+
+func sha256Hex(value string) string {
+	sum := sha256.Sum256([]byte(value))
+	return hex.EncodeToString(sum[:])
+}
+
+func newInviteCode() (string, error) {
+	raw := make([]byte, 15)
+	if _, err := rand.Read(raw); err != nil {
+		return "", err
+	}
+	return base64.RawURLEncoding.EncodeToString(raw), nil
 }
 
 func tokenKey(token string) string {

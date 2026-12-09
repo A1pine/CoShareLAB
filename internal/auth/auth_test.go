@@ -277,3 +277,120 @@ func TestUpdateUnknownUser(t *testing.T) {
 		t.Fatalf("err = %v", err)
 	}
 }
+
+func TestInviteRegistration(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "a.json")
+	service, _, err := auth.LoadOrCreate(path, specs())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !service.RegistrationEnabled() {
+		t.Fatal("registration should default to enabled")
+	}
+	invite, code, err := service.CreateInvite("admin", 2, nil, "onboarding")
+	if err != nil {
+		t.Fatalf("create invite: %v", err)
+	}
+	if code == "" || invite.CodeHint == "" || invite.MaxUses != 2 {
+		t.Fatalf("invite = %+v code=%q", invite, code)
+	}
+	if listed := service.ListInvites(); len(listed) != 1 || listed[0].ID != invite.ID {
+		t.Fatalf("list = %+v", listed)
+	}
+
+	token, user, err := service.Register(auth.Spec{Username: "chen", DisplayName: "Chen"}, "correct-horse", code)
+	if err != nil {
+		t.Fatalf("register: %v", err)
+	}
+	if user.Role != auth.RoleMember || token == "" {
+		t.Fatalf("user = %+v", user)
+	}
+	if _, ok := service.Authenticate(token); !ok {
+		t.Fatal("registration must sign the user in")
+	}
+
+	_, _, err = service.Register(auth.Spec{Username: "new"}, "correct-horse", code)
+	if err != nil {
+		t.Fatalf("second use: %v", err)
+	}
+	_, _, err = service.Register(auth.Spec{Username: "third"}, "correct-horse", code)
+	if err != auth.ErrInviteExhausted {
+		t.Fatalf("exhausted = %v", err)
+	}
+
+	reloaded, _, err := auth.LoadOrCreate(path, specs())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := reloaded.Login("chen", "correct-horse"); err != nil {
+		t.Fatalf("persisted registration: %v", err)
+	}
+	invites := reloaded.ListInvites()
+	if len(invites) != 1 || invites[0].Uses != 2 {
+		t.Fatalf("persisted invites = %+v", invites)
+	}
+}
+
+func TestInviteRejections(t *testing.T) {
+	service, _, err := auth.LoadOrCreate("", specs())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := service.Register(auth.Spec{Username: "chen"}, "correct-horse", "missing"); err != auth.ErrInviteInvalid {
+		t.Fatalf("invalid = %v", err)
+	}
+	if _, _, err := service.Register(auth.Spec{Username: "chen"}, "short", "x"); err != auth.ErrWeakPassword {
+		t.Fatalf("weak = %v", err)
+	}
+	if _, _, err := service.Register(auth.Spec{Username: "A!"}, "correct-horse", "x"); err != auth.ErrInvalidUsername {
+		t.Fatalf("username = %v", err)
+	}
+
+	invite, code, err := service.CreateInvite("admin", 1, nil, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := service.RevokeInvite(invite.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := service.Register(auth.Spec{Username: "chen"}, "correct-horse", code); err != auth.ErrInviteInvalid {
+		t.Fatalf("revoked = %v", err)
+	}
+	if err := service.RevokeInvite("missing"); err != auth.ErrInviteNotFound {
+		t.Fatalf("revoke unknown = %v", err)
+	}
+}
+
+func TestInviteExpiryAndRegistrationSwitch(t *testing.T) {
+	now := time.Date(2026, 12, 9, 10, 0, 0, 0, time.UTC)
+	service, _, err := auth.LoadOrCreate("", specs(),
+		auth.WithClock(func() time.Time { return now }), auth.WithRegistration(false))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if service.RegistrationEnabled() {
+		t.Fatal("registration should be disabled")
+	}
+	invite, code, err := service.CreateInvite("admin", 1, nil, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := service.Register(auth.Spec{Username: "chen"}, "correct-horse", code); err != auth.ErrRegistrationClosed {
+		t.Fatalf("closed = %v", err)
+	}
+	_ = invite
+
+	enabled, _, err := auth.LoadOrCreate("", specs(), auth.WithClock(func() time.Time { return now }))
+	if err != nil {
+		t.Fatal(err)
+	}
+	expiry := now.Add(time.Hour)
+	_, code, err = enabled.CreateInvite("admin", 1, &expiry, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	now = now.Add(2 * time.Hour)
+	if _, _, err := enabled.Register(auth.Spec{Username: "chen"}, "correct-horse", code); err != auth.ErrInviteExpired {
+		t.Fatalf("expired = %v", err)
+	}
+}
