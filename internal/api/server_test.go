@@ -733,3 +733,82 @@ func TestRegistrationRejectsWeakPassword(t *testing.T) {
 		t.Fatalf("error = %+v", body)
 	}
 }
+
+func TestProjectVisibilityAndOwnerOnlyManagement(t *testing.T) {
+	server := newServer(t)
+	lin := env.tokens["lin"]
+	mei := env.tokens["mei"]
+
+	code, raw := postJSONAs(t, server.URL+"/v1/projects", lin,
+		map[string]any{"name": "Public reel", "description": "shared", "visibility": "public"})
+	if code != 201 {
+		t.Fatalf("create public = %d %s", code, raw)
+	}
+	var public domain.Project
+	_ = json.Unmarshal(raw, &public)
+	if public.OwnerID != "lin" || public.Visibility != domain.VisibilityPublic {
+		t.Fatalf("public = %+v", public)
+	}
+
+	code, raw = postJSONAs(t, server.URL+"/v1/projects", lin,
+		map[string]any{"name": "Private notes", "visibility": "private"})
+	if code != 201 {
+		t.Fatalf("create private = %d %s", code, raw)
+	}
+	var private domain.Project
+	_ = json.Unmarshal(raw, &private)
+
+	var meiProjects struct {
+		Projects []domain.Project `json:"projects"`
+	}
+	if code := getJSONAs(t, server.URL+"/v1/projects", mei, &meiProjects); code != 200 {
+		t.Fatalf("mei projects = %d", code)
+	}
+	seen := map[string]bool{}
+	for _, project := range meiProjects.Projects {
+		seen[project.ID] = true
+	}
+	if !seen[public.ID] {
+		t.Fatal("public project is not visible to another user")
+	}
+	if seen[private.ID] {
+		t.Fatal("private project leaked to a non-member")
+	}
+
+	if code := getJSONAs(t, server.URL+"/v1/overview?project_id="+public.ID, mei, nil); code != 200 {
+		t.Fatalf("public overview = %d", code)
+	}
+	if code := getJSONAs(t, server.URL+"/v1/overview?project_id="+private.ID, mei, nil); code != 403 {
+		t.Fatalf("private overview = %d", code)
+	}
+	if code := getJSONAs(t, server.URL+"/v1/jobs?project_id="+public.ID, mei, nil); code != 200 {
+		t.Fatalf("public jobs = %d", code)
+	}
+
+	name := "Renamed by Mei"
+	if code, _ := doJSON(t, http.MethodPatch, server.URL+"/v1/projects/"+public.ID, mei,
+		map[string]any{"name": name}, nil); code != 403 {
+		t.Fatalf("non-owner patch = %d", code)
+	}
+	if code, _ := doJSON(t, http.MethodPatch, server.URL+"/v1/projects/"+public.ID, env.tokens["admin"],
+		map[string]any{"name": name}, nil); code != 403 {
+		t.Fatalf("admin patch of another owner's project = %d", code)
+	}
+	code, raw = doJSON(t, http.MethodPatch, server.URL+"/v1/projects/"+public.ID, lin,
+		map[string]any{"name": "Renamed by Lin", "visibility": "private"}, nil)
+	if code != 200 {
+		t.Fatalf("owner patch = %d %s", code, raw)
+	}
+	var renamed domain.Project
+	_ = json.Unmarshal(raw, &renamed)
+	if renamed.Name != "Renamed by Lin" || renamed.Visibility != domain.VisibilityPrivate {
+		t.Fatalf("renamed = %+v", renamed)
+	}
+
+	if code, _ := doJSON(t, http.MethodDelete, server.URL+"/v1/projects/"+private.ID, mei, nil, nil); code != 403 {
+		t.Fatalf("non-owner delete = %d", code)
+	}
+	if code, _ := doJSON(t, http.MethodDelete, server.URL+"/v1/projects/"+private.ID, lin, nil, nil); code != 204 {
+		t.Fatalf("owner delete = %d", code)
+	}
+}

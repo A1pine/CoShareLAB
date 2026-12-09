@@ -329,6 +329,11 @@ func Default() *Bundle {
 		{"invite_exhausted", "邀请码的使用次数已用完", "The invite code has no uses left"},
 		{"weak_password", "密码至少需要 8 个字符", "The password must be at least 8 characters"},
 		{"invalid_username", "用户名需为 3–32 位小写字母、数字、点、横线或下划线", "Usernames use 3-32 characters of a-z, 0-9, dot, dash or underscore"},
+		{"project_name_invalid", "项目名称需为 1–64 个字符", "Project names must be 1-64 characters"},
+		{"project_description_invalid", "项目描述不能超过 500 个字符", "Project descriptions are limited to 500 characters"},
+		{"project_visibility_invalid", "项目可见性无效", "Invalid project visibility"},
+		{"project_forbidden", "只能修改自己的项目", "You can only modify your own projects"},
+		{"project_busy", "项目仍有排队或运行中的任务，无法删除", "The project still has queued or running jobs"},
 	} {
 		add("error."+entry.code+".message", entry.zh, entry.en)
 	}
@@ -355,6 +360,11 @@ func Default() *Bundle {
 		{"invite_exhausted", "向管理员索取新的邀请码", "Ask an admin for a new invite code"},
 		{"weak_password", "使用至少 8 位、包含字母和数字的密码", "Use at least 8 characters with letters and digits"},
 		{"invalid_username", "使用小写字母开头，可包含数字、点、横线和下划线", "Start with a lowercase letter; digits, dot, dash and underscore are allowed"},
+		{"project_name_invalid", "填写 1–64 个字符的项目名称", "Enter a project name of 1-64 characters"},
+		{"project_description_invalid", "缩短描述到 500 字以内", "Shorten the description to 500 characters"},
+		{"project_visibility_invalid", "选择公开或私有", "Choose public or private"},
+		{"project_forbidden", "复制到你自己的项目，或联系项目所有者", "Fork it into your own project, or ask the owner"},
+		{"project_busy", "等待任务结束或取消任务后再删除", "Wait for jobs to finish or cancel them first"},
 	} {
 		add("error."+entry.code+".action", entry.zh, entry.en)
 	}

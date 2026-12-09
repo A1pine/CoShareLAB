@@ -19,6 +19,7 @@ import (
 
 	"github.com/cosharelab/cosharelab/internal/app"
 	"github.com/cosharelab/cosharelab/internal/auth"
+	"github.com/cosharelab/cosharelab/internal/domain"
 	"github.com/cosharelab/cosharelab/internal/i18n"
 )
 
@@ -74,6 +75,9 @@ func (s *Server) routes() {
 
 	s.mux.HandleFunc("GET /v1/overview", s.handleOverview)
 	s.mux.HandleFunc("GET /v1/projects", s.handleProjects)
+	s.mux.HandleFunc("POST /v1/projects", s.handleCreateProject)
+	s.mux.HandleFunc("PATCH /v1/projects/{id}", s.handleUpdateProject)
+	s.mux.HandleFunc("DELETE /v1/projects/{id}", s.handleDeleteProject)
 	s.mux.HandleFunc("GET /v1/templates", s.handleTemplates)
 	s.mux.HandleFunc("GET /v1/gpus", s.handleGPUs)
 	s.mux.HandleFunc("GET /v1/queue", s.handleQueue)
@@ -241,6 +245,9 @@ func (s *Server) canAccessProject(user auth.User, projectID string) bool {
 		if project.ID != projectID {
 			continue
 		}
+		if project.Visibility == domain.VisibilityPublic {
+			return true
+		}
 		for _, member := range project.Members {
 			if member.UserID == user.Username {
 				return true
@@ -259,6 +266,10 @@ func (s *Server) allowedProjects(user auth.User) map[string]bool {
 		return allowed
 	}
 	for _, project := range s.svc.Projects() {
+		if project.Visibility == domain.VisibilityPublic {
+			allowed[project.ID] = true
+			continue
+		}
 		for _, member := range project.Members {
 			if member.UserID == user.Username {
 				allowed[project.ID] = true
@@ -331,6 +342,57 @@ func (s *Server) handleProjects(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"projects": projects})
+}
+
+func (s *Server) handleCreateProject(w http.ResponseWriter, r *http.Request) {
+	user, _ := currentUser(r)
+	var request struct {
+		Name        string            `json:"name"`
+		Description string            `json:"description"`
+		Visibility  domain.Visibility `json:"visibility"`
+	}
+	if err := decodeJSON(r, &request); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid_json",
+			s.svc.Translate(localeOf(r), "error.invalid_json.message", nil), "")
+		return
+	}
+	project, err := s.svc.CreateUserProject(user.Username, request.Name, request.Description, request.Visibility)
+	if err != nil {
+		s.writeError(w, r, err)
+		return
+	}
+	writeJSON(w, http.StatusCreated, project)
+}
+
+func (s *Server) handleUpdateProject(w http.ResponseWriter, r *http.Request) {
+	user, _ := currentUser(r)
+	var request struct {
+		Name        *string            `json:"name"`
+		Description *string            `json:"description"`
+		Visibility  *domain.Visibility `json:"visibility"`
+	}
+	if err := decodeJSON(r, &request); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid_json",
+			s.svc.Translate(localeOf(r), "error.invalid_json.message", nil), "")
+		return
+	}
+	project, err := s.svc.UpdateUserProject(r.PathValue("id"), user.Username, app.ProjectPatch{
+		Name: request.Name, Description: request.Description, Visibility: request.Visibility,
+	})
+	if err != nil {
+		s.writeError(w, r, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, project)
+}
+
+func (s *Server) handleDeleteProject(w http.ResponseWriter, r *http.Request) {
+	user, _ := currentUser(r)
+	if err := s.svc.DeleteUserProject(r.PathValue("id"), user.Username); err != nil {
+		s.writeError(w, r, err)
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
 }
 
 func (s *Server) handleTemplates(w http.ResponseWriter, r *http.Request) {
@@ -823,6 +885,12 @@ func (s *Server) writeError(w http.ResponseWriter, r *http.Request, err error) {
 	case errors.Is(err, auth.ErrInviteNotFound):
 		writeError(w, http.StatusNotFound, "not_found",
 			s.svc.Translate(locale, "error.not_found.message", nil), "")
+	case errors.Is(err, app.ErrForbidden):
+		writeError(w, http.StatusForbidden, "forbidden",
+			s.svc.Translate(locale, "error.project_forbidden.message", nil), "")
+	case errors.Is(err, app.ErrProjectBusy):
+		writeError(w, http.StatusConflict, "project_busy",
+			s.svc.Translate(locale, "error.project_busy.message", nil), "")
 	case errors.Is(err, app.ErrNotFound):
 		writeError(w, http.StatusNotFound, "not_found", s.svc.Translate(locale, "error.not_found.message", nil), "")
 	default:
