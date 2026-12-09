@@ -41,6 +41,7 @@ func main() {
 	credentialsPath := flag.String("credentials", "var/bootstrap-credentials.txt", "one-time credential report for new accounts")
 	registration := flag.Bool("registration", true, "enable invite-based self-registration")
 	colabDev := flag.Bool("colab-dev", true, "allow clearly-labelled simulated Colab connections")
+	colabSmokeScript := flag.String("colab-smoke-script", "scripts/mnist_t4_smoke.py", "fixed script for the real-GPU smoke test")
 	flag.Parse()
 
 	logger := slog.New(slog.NewTextHandler(os.Stdout, &slog.HandlerOptions{Level: slog.LevelInfo}))
@@ -158,7 +159,7 @@ func main() {
 	server := &http.Server{
 		Addr: *addr,
 		Handler: api.New(api.Config{
-			Service: svc, Auth: accounts, Colab: colab, CLI: cli, Proxy: proxyPool,
+			Service: svc, Auth: accounts, Colab: colab, CLI: cli, SmokeScript: *colabSmokeScript, Proxy: proxyPool,
 			StaticDir: *staticDir, Logger: logger,
 		}).Handler(),
 		ReadHeaderTimeout: 5 * time.Second,
