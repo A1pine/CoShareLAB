@@ -24,9 +24,10 @@ import (
 
 // Sentinel errors returned by the service.
 var (
-	ErrNotFound    = errors.New("app: not found")
-	ErrForbidden   = errors.New("app: forbidden")
-	ErrProjectBusy = errors.New("app: project has active jobs")
+	ErrNotFound          = errors.New("app: not found")
+	ErrForbidden         = errors.New("app: forbidden")
+	ErrProjectBusy       = errors.New("app: project has active jobs")
+	ErrProjectNotPrivate = errors.New("app: collaborators require a private project")
 )
 
 // ValidationError carries a field-level reason and a concrete next action.
@@ -490,6 +491,101 @@ func (s *Service) EnsureWorkspace(projectID, name, ownerID, displayName string) 
 		}
 	}
 	return nil
+}
+
+// AddProjectMember grants a user access to a private project. Only the owner
+// may manage collaborators.
+func (s *Service) AddProjectMember(projectID, actor, username, displayName string) (*domain.Project, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	project, ok := s.repo.Project(projectID)
+	if !ok {
+		return nil, ErrNotFound
+	}
+	if project.OwnerID != actor {
+		return nil, ErrForbidden
+	}
+	if project.Visibility != domain.VisibilityPrivate {
+		return nil, ErrProjectNotPrivate
+	}
+	username = strings.ToLower(strings.TrimSpace(username))
+	if username == "" || username == project.OwnerID {
+		return nil, &ValidationError{Code: "member_invalid", Field: "username"}
+	}
+	for _, member := range project.Members {
+		if member.UserID == username {
+			return project, nil
+		}
+	}
+	if displayName == "" {
+		displayName = username
+	}
+	if err := s.repo.UpdateProject(projectID, func(candidate *domain.Project) error {
+		candidate.Members = append(candidate.Members, domain.Member{
+			UserID: username, Name: displayName, Role: domain.RoleMember,
+		})
+		return nil
+	}); err != nil {
+		return nil, err
+	}
+	updated, _ := s.repo.Project(projectID)
+	return updated, nil
+}
+
+// RemoveProjectMember revokes a collaborator's access.
+func (s *Service) RemoveProjectMember(projectID, actor, username string) (*domain.Project, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	project, ok := s.repo.Project(projectID)
+	if !ok {
+		return nil, ErrNotFound
+	}
+	if project.OwnerID != actor {
+		return nil, ErrForbidden
+	}
+	username = strings.ToLower(strings.TrimSpace(username))
+	if username == project.OwnerID {
+		return nil, &ValidationError{Code: "member_invalid", Field: "username"}
+	}
+	if err := s.repo.UpdateProject(projectID, func(candidate *domain.Project) error {
+		members := make([]domain.Member, 0, len(candidate.Members))
+		for _, member := range candidate.Members {
+			if member.UserID != username {
+				members = append(members, member)
+			}
+		}
+		candidate.Members = members
+		return nil
+	}); err != nil {
+		return nil, err
+	}
+	updated, _ := s.repo.Project(projectID)
+	return updated, nil
+}
+
+// Wallets returns every wallet for platform credit accounting.
+func (s *Service) Wallets() []ledger.Wallet {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return s.ledger.Wallets()
+}
+
+// AdjustCredits adds or removes credits from a wallet. Only admin endpoints call
+// this; reserved and spent credits are never clawed back.
+func (s *Service) AdjustCredits(projectID string, delta float64, note string) (ledger.Wallet, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if round3(delta) == 0 {
+		return ledger.Wallet{}, &ValidationError{Code: "credit_delta_invalid", Field: "delta"}
+	}
+	if _, err := s.ledger.Adjust(projectID, delta, note, s.now()); err != nil {
+		if errors.Is(err, ledger.ErrInsufficientCredits) {
+			return ledger.Wallet{}, &ValidationError{Code: "credit_insufficient", Field: "delta"}
+		}
+		return ledger.Wallet{}, err
+	}
+	wallet, _ := s.ledger.Wallet(projectID)
+	return wallet, nil
 }
 
 // ProjectPatch carries optional project edits.

@@ -74,3 +74,71 @@ func TestUserProjectValidation(t *testing.T) {
 		t.Fatalf("private default = %+v %v", private, err)
 	}
 }
+
+func TestProjectCollaborators(t *testing.T) {
+	h := newHarness(t, defaultAccounts(), map[domain.GPUModel]int{domain.GPUL4: 1}, 100)
+	project, err := h.svc.CreateUserProject("lin", "Private", "", domain.VisibilityPrivate)
+	if err != nil {
+		t.Fatal(err)
+	}
+	updated, err := h.svc.AddProjectMember(project.ID, "lin", "MEI", "Mei")
+	if err != nil {
+		t.Fatalf("add: %v", err)
+	}
+	if len(updated.Members) != 2 || updated.Members[1].UserID != "mei" || updated.Members[1].Name != "Mei" {
+		t.Fatalf("members = %+v", updated.Members)
+	}
+	again, err := h.svc.AddProjectMember(project.ID, "lin", "mei", "Mei")
+	if err != nil || len(again.Members) != 2 {
+		t.Fatalf("duplicate add = %+v %v", again.Members, err)
+	}
+	if _, err := h.svc.AddProjectMember(project.ID, "mei", "ren", "Ren"); !errors.Is(err, app.ErrForbidden) {
+		t.Fatalf("non-owner add = %v", err)
+	}
+	if _, err := h.svc.AddProjectMember(project.ID, "lin", "lin", "Lin"); err == nil {
+		t.Fatal("owner cannot be added twice")
+	}
+
+	removed, err := h.svc.RemoveProjectMember(project.ID, "lin", "mei")
+	if err != nil || len(removed.Members) != 1 {
+		t.Fatalf("remove = %+v %v", removed, err)
+	}
+	if _, err := h.svc.RemoveProjectMember(project.ID, "lin", "lin"); err == nil {
+		t.Fatal("owner cannot be removed")
+	}
+
+	public, err := h.svc.CreateUserProject("lin", "Public", "", domain.VisibilityPublic)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := h.svc.AddProjectMember(public.ID, "lin", "mei", "Mei"); !errors.Is(err, app.ErrProjectNotPrivate) {
+		t.Fatalf("public add = %v", err)
+	}
+}
+
+func TestAdjustUserCredits(t *testing.T) {
+	h := newHarness(t, defaultAccounts(), map[domain.GPUModel]int{domain.GPUL4: 1}, 0)
+	if err := h.svc.EnsureWorkspace("proj_lin", "Lin Workspace", "lin", "Lin"); err != nil {
+		t.Fatal(err)
+	}
+	wallet, err := h.svc.AdjustCredits("proj_lin", 50, "ledger.adjust.add")
+	if err != nil || wallet.Available != 150 || wallet.Granted != 150 {
+		t.Fatalf("add = %+v %v", wallet, err)
+	}
+	wallet, err = h.svc.AdjustCredits("proj_lin", -30, "ledger.adjust.remove")
+	if err != nil || wallet.Available != 120 || wallet.Granted != 120 {
+		t.Fatalf("remove = %+v %v", wallet, err)
+	}
+	_, err = h.svc.AdjustCredits("proj_lin", -1000, "ledger.adjust.remove")
+	var validation *app.ValidationError
+	if !errors.As(err, &validation) || validation.Code != "credit_insufficient" {
+		t.Fatalf("overdraw = %v", err)
+	}
+	total := 0.0
+	for _, item := range h.svc.Wallets() {
+		total += item.Available
+	}
+	if total < 120 {
+		t.Fatalf("wallets = %+v", h.svc.Wallets())
+	}
+}
