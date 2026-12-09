@@ -19,6 +19,7 @@ export function Projects({ projectId, onSelect }: { projectId: string; onSelect:
   const [busy, setBusy] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [confirmDelete, setConfirmDelete] = useState<string | null>(null);
+  const [memberDrafts, setMemberDrafts] = useState<Record<string, string>>({});
   const [draft, setDraft] = useState({ name: "", description: "", visibility: "private" as Visibility });
   const [editDraft, setEditDraft] = useState({ name: "", description: "", visibility: "private" as Visibility });
 
@@ -72,6 +73,23 @@ export function Projects({ projectId, onSelect }: { projectId: string; onSelect:
       });
       state.reload();
       window.dispatchEvent(new Event("cosharelab:projects-changed"));
+    });
+
+  const addMember = async (event: FormEvent, project: Project) => {
+    event.preventDefault();
+    const username = (memberDrafts[project.id] ?? "").trim();
+    if (!username) return;
+    await run(`member:${project.id}`, async () => {
+      await api.addProjectMember(project.id, username);
+      setMemberDrafts((current) => ({ ...current, [project.id]: "" }));
+      state.reload();
+    });
+  };
+
+  const removeMember = (project: Project, username: string) =>
+    run(`member:${project.id}`, async () => {
+      await api.removeProjectMember(project.id, username);
+      state.reload();
     });
 
   const remove = (project: Project) =>
@@ -206,15 +224,46 @@ export function Projects({ projectId, onSelect }: { projectId: string; onSelect:
                     </dl>
 
                     <div className="project-card__members">
-                      <span className="project-card__label">{t("projects.members")}</span>
+                      <span className="project-card__label">
+                        {visibility === "private" ? t("projects.collaborators") : t("projects.members")}
+                      </span>
                       <div className="member-list">
                         {project.members.map((member) => (
                           <span key={member.userId} className="member" title={member.role}>
                             <span className="member__avatar">{member.name.slice(0, 1)}</span>
                             {member.name}
+                            {owned && visibility === "private" && member.userId !== project.ownerId && (
+                              <button
+                                type="button"
+                                className="member__remove"
+                                title={t("projects.remove")}
+                                aria-label={`${t("projects.remove")} ${member.name}`}
+                                onClick={() => removeMember(project, member.userId)}
+                              >
+                                ×
+                              </button>
+                            )}
                           </span>
                         ))}
                       </div>
+                      <p className="member-hint">
+                        {visibility === "private" ? t("projects.collaboratorsHint") : t("projects.publicMembers")}
+                      </p>
+                      {owned && visibility === "private" && (
+                        <form className="member-add" onSubmit={(event) => addMember(event, project)}>
+                          <input
+                            className="input input--member"
+                            value={memberDrafts[project.id] ?? ""}
+                            placeholder={t("projects.memberUsername")}
+                            onChange={(event) =>
+                              setMemberDrafts((current) => ({ ...current, [project.id]: event.target.value }))
+                            }
+                          />
+                          <Button type="submit" size="sm" loading={busy === `member:${project.id}`}>
+                            {t("projects.add")}
+                          </Button>
+                        </form>
+                      )}
                     </div>
 
                     {project.id === projectId && wallet && (

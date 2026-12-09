@@ -54,7 +54,7 @@ export interface LedgerEntry {
   id: string;
   projectId: string;
   jobId?: string;
-  kind: "GRANT" | "HOLD" | "RELEASE" | "CAPTURE" | "REFUND";
+  kind: "GRANT" | "DEBIT" | "HOLD" | "RELEASE" | "CAPTURE" | "REFUND";
   amount: number;
   available: number;
   reserved: number;
@@ -352,6 +352,21 @@ export interface LedgerView {
   outstandingReserved: number;
 }
 
+export interface UserCredits {
+  username: string;
+  displayName: string;
+  role: Role;
+  projectId: string;
+  wallet: Money;
+}
+
+export interface CreditsOverview {
+  totals: Money;
+  users: UserCredits[];
+  projects: number;
+  generated: string;
+}
+
 export interface AdminView {
   inventory: Inventory;
   sessions: Session[];
@@ -497,6 +512,15 @@ export const api = {
       body: JSON.stringify(payload),
     });
   },
+  adminCredits() {
+    return request<CreditsOverview>("/v1/admin/credits");
+  },
+  adminAdjustCredits(username: string, delta: number) {
+    return request<{ user: User; projectId: string; wallet: Money }>(
+      `/v1/admin/users/${encodeURIComponent(username)}/credits`,
+      { method: "POST", body: JSON.stringify({ delta }) },
+    );
+  },
   adminRevokeInvite(id: string) {
     return request<null>(`/v1/admin/invites/${encodeURIComponent(id)}/revoke`, { method: "POST" });
   },
@@ -520,6 +544,18 @@ export const api = {
   },
   deleteProject(id: string) {
     return request<null>(`/v1/projects/${encodeURIComponent(id)}`, { method: "DELETE" });
+  },
+  addProjectMember(id: string, username: string) {
+    return request<Project>(`/v1/projects/${encodeURIComponent(id)}/members`, {
+      method: "POST",
+      body: JSON.stringify({ username }),
+    });
+  },
+  removeProjectMember(id: string, username: string) {
+    return request<Project>(
+      `/v1/projects/${encodeURIComponent(id)}/members/${encodeURIComponent(username)}`,
+      { method: "DELETE" },
+    );
   },
   templates() {
     return request<{ templates: Template[] }>("/v1/templates");

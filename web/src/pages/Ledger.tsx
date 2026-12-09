@@ -8,6 +8,7 @@ import { Link } from "../router";
 const KIND_TONE: Record<string, "live" | "warm" | "bad" | "quiet" | "copper"> = {
   GRANT: "quiet",
   HOLD: "copper",
+  DEBIT: "bad",
   RELEASE: "live",
   CAPTURE: "warm",
   REFUND: "bad",
@@ -60,7 +61,7 @@ export function Ledger({ projectId, navigate }: { projectId: string; navigate?: 
                   <td><span className="table-meta">{formatDateTime(entry.at, lang)}</span></td>
                   <td><Chip tone={KIND_TONE[entry.kind] ?? "quiet"}>{t(`ledger.kind.${entry.kind}`)}</Chip></td>
                   <td className="is-numeric mono">
-                    {entry.kind === "CAPTURE" || entry.kind === "HOLD" ? "−" : "+"}
+                    {entry.kind === "CAPTURE" || entry.kind === "HOLD" || entry.kind === "DEBIT" ? "−" : "+"}
                     {formatCredits(entry.amount, lang)}
                   </td>
                   <td className="is-numeric mono">

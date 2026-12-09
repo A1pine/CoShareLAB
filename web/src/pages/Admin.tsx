@@ -6,7 +6,7 @@ import { formatCredits, formatDateTime } from "../format";
 import { usePolling } from "../hooks";
 import { useI18n } from "../i18n";
 
-type Tab = "users" | "invites" | "platform";
+type Tab = "users" | "invites" | "credits" | "platform";
 
 export function Admin() {
   const { t } = useI18n();
@@ -43,6 +43,15 @@ export function Admin() {
         <button
           type="button"
           role="tab"
+          aria-selected={tab === "credits"}
+          className={`filters__item ${tab === "credits" ? "is-active" : ""}`}
+          onClick={() => setTab("credits")}
+        >
+          {t("admin.tabs.credits")}
+        </button>
+        <button
+          type="button"
+          role="tab"
           aria-selected={tab === "platform"}
           className={`filters__item ${tab === "platform" ? "is-active" : ""}`}
           onClick={() => setTab("platform")}
@@ -55,6 +64,8 @@ export function Admin() {
           <UsersPanel current={current} />
         ) : tab === "invites" ? (
           <InvitesPanel />
+        ) : tab === "credits" ? (
+          <CreditsPanel />
         ) : (
           <PlatformPanel />
         ))}
@@ -445,6 +456,109 @@ function InvitesPanel() {
             </tbody>
           </table>
         )}
+      </Panel>
+    </div>
+  );
+}
+
+
+function CreditsPanel() {
+  const { t, lang } = useI18n();
+  const state = usePolling(api.adminCredits, [lang], 5000);
+  const [amounts, setAmounts] = useState<Record<string, string>>({});
+  const [busy, setBusy] = useState<string | null>(null);
+  const [error, setError] = useState<string | null>(null);
+
+  const adjust = async (username: string, sign: 1 | -1) => {
+    const amount = Math.abs(Number(amounts[username] ?? 10));
+    if (!amount || !Number.isFinite(amount)) return;
+    setBusy(username);
+    setError(null);
+    try {
+      await api.adminAdjustCredits(username, sign * amount);
+      state.reload();
+    } catch (cause) {
+      if (cause instanceof ApiError) {
+        setError(cause.action ? `${cause.message} · ${cause.action}` : cause.message);
+      } else {
+        setError(cause instanceof Error ? cause.message : String(cause));
+      }
+    } finally {
+      setBusy(null);
+    }
+  };
+
+  if (state.error && !state.data) return <ErrorState message={state.error} onRetry={state.reload} />;
+  if (!state.data) return <LoadingState />;
+  const { totals, users, projects } = state.data;
+
+  return (
+    <div className="admin-stack">
+      <section className="wallet-strip">
+        <Stat label={t("admin.credits.totalGranted")} value={formatCredits(totals.granted, lang)} unit={t("common.credits")} />
+        <Stat label={t("admin.credits.available")} value={formatCredits(totals.available, lang)} unit={t("common.credits")} />
+        <Stat label={t("admin.credits.reserved")} value={formatCredits(totals.reserved, lang)} unit={t("common.credits")} tone="copper" />
+        <Stat label={t("admin.credits.spent")} value={formatCredits(totals.spent, lang)} unit={t("common.credits")} />
+        <Stat label={t("admin.credits.projects")} value={projects} />
+      </section>
+
+      {error && <p className="inline-error" role="alert">{t("admin.credits.error")}: {error}</p>}
+
+      <Panel title={t("admin.credits.title")} subtitle={t("admin.credits.subtitle")} className="table-panel">
+        {users.length === 0 ? (
+          <EmptyState>{t("admin.credits.empty")}</EmptyState>
+        ) : (
+          <table className="data-table">
+            <thead>
+              <tr>
+                <th>{t("admin.credits.user")}</th>
+                <th>{t("admin.users.role")}</th>
+                <th className="is-numeric">{t("common.available")}</th>
+                <th className="is-numeric">{t("common.reserved")}</th>
+                <th className="is-numeric">{t("common.spent")}</th>
+                <th className="is-numeric">{t("admin.credits.totalGranted")}</th>
+                <th>{t("admin.credits.adjust")}</th>
+              </tr>
+            </thead>
+            <tbody>
+              {users.map((user) => (
+                <tr key={user.username}>
+                  <td>
+                    <span className="table-title">{user.displayName}</span>
+                    <span className="table-meta mono">@{user.username}</span>
+                  </td>
+                  <td><Chip tone={user.role === "admin" ? "copper" : "quiet"}>{t(`role.${user.role}`)}</Chip></td>
+                  <td className="is-numeric mono">{formatCredits(user.wallet.available, lang)}</td>
+                  <td className="is-numeric mono">{formatCredits(user.wallet.reserved, lang)}</td>
+                  <td className="is-numeric mono">{formatCredits(user.wallet.spent, lang)}</td>
+                  <td className="is-numeric mono">{formatCredits(user.wallet.granted, lang)}</td>
+                  <td>
+                    <div className="credit-adjust">
+                      <input
+                        className="input credit-adjust__input"
+                        type="number"
+                        min={1}
+                        max={10000}
+                        value={amounts[user.username] ?? "10"}
+                        onChange={(event) =>
+                          setAmounts((current) => ({ ...current, [user.username]: event.target.value }))
+                        }
+                        aria-label={t("admin.credits.amount")}
+                      />
+                      <Button size="sm" onClick={() => adjust(user.username, 1)} loading={busy === user.username}>
+                        + {t("admin.credits.add")}
+                      </Button>
+                      <Button size="sm" variant="danger" onClick={() => adjust(user.username, -1)} loading={busy === user.username}>
+                        − {t("admin.credits.reduce")}
+                      </Button>
+                    </div>
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        )}
+        <p className="panel__aside">{t("admin.credits.hint")}</p>
       </Panel>
     </div>
   );
