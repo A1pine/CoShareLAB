@@ -264,3 +264,21 @@ and three members — and no jobs.
   a workspace and signs the new member in. `-registration=false` closes the flow.
 - **Frontend:** login and registration screens, stored session, automatic 401 sign-out,
   role-aware navigation, account menu, and an invite-code tab with one-time code display.
+
+## 11. User-owned projects
+
+Every authenticated user can create and manage their own projects.
+
+- **Visibility:** `public` projects are discoverable and usable by every signed-in user; `private`
+  projects are visible to the owner and listed members only. Existing personal workspaces are
+  private.
+- **Create:** `POST /v1/projects` with name, description and visibility; the creator becomes owner
+  and the project receives the 100-credit onboarding grant.
+- **Manage:** `PATCH /v1/projects/{id}` (rename, description, visibility) and
+  `DELETE /v1/projects/{id}`. Both are owner-only — including for platform admins. A project with
+  queued or running jobs cannot be deleted; finished jobs are removed with the project while ledger
+  entries remain for audit.
+- **Access control:** project reads, jobs, queue, wallet, ledger and events all honor public/private
+  visibility and membership in addition to the admin global view.
+- **Console:** create form, public/private badges, inline rename/description editor, one-click
+  visibility toggle, guarded delete, and project switcher refresh after changes.

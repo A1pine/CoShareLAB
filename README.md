@@ -76,6 +76,9 @@ If port 8080 is taken, start the API with `-addr :8081` and the console with
 | Only admins can open the user directory | `api.requireAdmin` | `api/server_test.go` |
 | Invite codes are hashed, expiring and use-limited | `auth.CreateInvite` / `Register` | `auth/auth_test.go` |
 | Self-registration is closed when disabled | `auth.ErrRegistrationClosed` | `auth/auth_test.go` |
+| Public projects are visible to all; private only to members | `api.canAccessProject` | `api/server_test.go` |
+| Only a project's owner can rename, re-scope or delete it | `app.UpdateUserProject` / `DeleteUserProject` | `app/project_test.go` |
+| Projects with queued or running jobs cannot be deleted | `app.DeleteUserProject` | `app/project_test.go` |
 
 ## API
 
@@ -93,6 +96,12 @@ TOKEN=$(curl -s -X POST localhost:8080/v1/auth/login \
 curl -H "Authorization: Bearer $TOKEN" 'localhost:8080/v1/overview?lang=en'
 curl -H "Authorization: Bearer $TOKEN" 'localhost:8080/v1/admin/users'
 curl -H "Authorization: Bearer $TOKEN" 'localhost:8080/v1/templates?lang=zh'
+
+curl -X POST localhost:8080/v1/projects -H "Authorization: Bearer $TOKEN" \
+  -H 'Content-Type: application/json' -d '{"name":"Reel 2027","visibility":"public","description":"shared post"}'
+curl -X PATCH localhost:8080/v1/projects/<id> -H "Authorization: Bearer $TOKEN" \
+  -H 'Content-Type: application/json' -d '{"name":"Renamed","visibility":"private"}'
+curl -X DELETE localhost:8080/v1/projects/<id> -H "Authorization: Bearer $TOKEN"
 
 curl -X POST localhost:8080/v1/jobs \
   -H "Authorization: Bearer $TOKEN" \
@@ -186,6 +195,9 @@ cd web && npx tsc --noEmit && npm run build
 - Object storage, NATS/Postgres, Prometheus and an external watchdog are ports, not deployments.
 - Off-peak scheduling windows, reservations, true dual-GPU migration and admin force-stop are not
   wired yet; the flags and event vocabulary exist so they can be added without schema changes.
+- Public projects are readable and usable by every signed-in user; private projects have no member
+  management UI yet, so they are owner-only in practice. Project deletion removes its jobs but keeps
+  ledger entries for audit.
 - Simulation advances 30 s of runtime per 900 ms tick; production would reconcile real clocks.
 
 `design.md` is the source product brief and is intentionally untracked.
