@@ -15,6 +15,7 @@ import (
 	"github.com/cosharelab/cosharelab/internal/api"
 	"github.com/cosharelab/cosharelab/internal/app"
 	"github.com/cosharelab/cosharelab/internal/auth"
+	"github.com/cosharelab/cosharelab/internal/colabauth"
 	"github.com/cosharelab/cosharelab/internal/domain"
 	"github.com/cosharelab/cosharelab/internal/ledger"
 	"github.com/cosharelab/cosharelab/internal/provider"
@@ -73,7 +74,12 @@ func newServer(t *testing.T) *httptest.Server {
 	for _, credential := range credentials {
 		passwords[credential.Username] = credential.Password
 	}
-	server := httptest.NewServer(api.New(api.Config{Service: svc, Auth: accounts}).Handler())
+	colab := colabauth.New(colabauth.Config{
+		DevMode: true, ConsoleURL: "http://console.test/admin",
+	}, adapter)
+	server := httptest.NewServer(api.New(api.Config{
+		Service: svc, Auth: accounts, Colab: colab,
+	}).Handler())
 	t.Cleanup(server.Close)
 
 	tokens := make(map[string]string)
@@ -979,5 +985,66 @@ func TestAdminCreditTotalsAndUserAdjustments(t *testing.T) {
 	if code, _ := doJSON(t, http.MethodPost, server.URL+"/v1/admin/users/lin/credits", lin,
 		map[string]any{"delta": 100}, nil); code != 403 {
 		t.Fatalf("member adjust = %d", code)
+	}
+}
+
+func TestAdminColabDevAuthentication(t *testing.T) {
+	server := newServer(t)
+	admin := env.tokens["admin"]
+
+	var status struct {
+		Configured bool                `json:"configured"`
+		DevMode    bool                `json:"devMode"`
+		Provider   string              `json:"provider"`
+		Accounts   []colabauth.Account `json:"accounts"`
+	}
+	if code := getJSONAs(t, server.URL+"/v1/admin/colab", admin, &status); code != 200 {
+		t.Fatalf("status = %d", code)
+	}
+	if status.Configured || !status.DevMode || status.Provider != "simulated" {
+		t.Fatalf("status = %+v", status)
+	}
+	if code := getJSONAs(t, server.URL+"/v1/admin/colab", env.tokens["lin"], nil); code != 403 {
+		t.Fatalf("member colab = %d", code)
+	}
+	if code, _ := postJSONAs(t, server.URL+"/v1/admin/colab/connect", admin, map[string]any{}); code != 400 {
+		t.Fatalf("oauth connect without client = %d", code)
+	}
+
+	code, raw := postJSONAs(t, server.URL+"/v1/admin/colab/dev-connect", admin,
+		map[string]any{"email": "gpu@example.com", "label": "Dev Colab", "region": "local"})
+	if code != 201 {
+		t.Fatalf("dev connect = %d %s", code, raw)
+	}
+	var account colabauth.Account
+	_ = json.Unmarshal(raw, &account)
+	if account.Email != "gpu@example.com" || account.Mode != "simulated" {
+		t.Fatalf("account = %+v", account)
+	}
+
+	code, raw = doJSON(t, http.MethodPost,
+		server.URL+"/v1/admin/colab/accounts/"+account.ID+"/probe", admin, nil, nil)
+	if code != 200 {
+		t.Fatalf("probe = %d %s", code, raw)
+	}
+	_ = json.Unmarshal(raw, &account)
+	if account.LastProbeAt == nil {
+		t.Fatal("probe did not record a timestamp")
+	}
+
+	if code := getJSONAs(t, server.URL+"/v1/admin/colab", admin, &status); code != 200 || len(status.Accounts) != 1 {
+		t.Fatalf("accounts = %d %+v", code, status.Accounts)
+	}
+	if code, _ := doJSON(t, http.MethodDelete,
+		server.URL+"/v1/admin/colab/accounts/"+account.ID, admin, nil, nil); code != 204 {
+		t.Fatalf("disconnect = %d", code)
+	}
+	if code := getJSONAs(t, server.URL+"/v1/admin/colab", admin, &status); code != 200 || len(status.Accounts) != 0 {
+		t.Fatalf("accounts after disconnect = %+v", status.Accounts)
+	}
+
+	if code, _ := postJSONAs(t, server.URL+"/v1/admin/colab/dev-connect", admin,
+		map[string]any{"email": "not-an-email"}); code != 400 {
+		t.Fatalf("invalid email = %d", code)
 	}
 }

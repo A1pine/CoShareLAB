@@ -339,6 +339,12 @@ func Default() *Bundle {
 		{"user_disabled", "该账号已停用", "That account is disabled"},
 		{"credit_delta_invalid", "积分调整必须非零，且绝对值不超过 10000", "Credit adjustments must be non-zero and within 10000"},
 		{"credit_insufficient", "可扣减积分不足；预留和已消费积分不能扣减", "Not enough available credits; reserved and spent credits cannot be clawed back"},
+		{"colab_unavailable", "Colab 鉴权服务未启用", "Colab authentication is not available"},
+		{"colab_not_configured", "尚未配置 Google OAuth 客户端", "Google OAuth client is not configured"},
+		{"colab_dev_disabled", "模拟连接已关闭", "Simulated connections are disabled"},
+		{"colab_invalid_input", "请输入有效的 Google 账号邮箱", "Enter a valid Google account email"},
+		{"colab_busy", "该账号仍有运行中的会话，先停止任务再断开", "The account still has live sessions; stop jobs before disconnecting"},
+		{"colab_oauth_failed", "Google 授权失败或已过期，请重试", "Google authorization failed or expired; try again"},
 	} {
 		add("error."+entry.code+".message", entry.zh, entry.en)
 	}
@@ -375,6 +381,9 @@ func Default() *Bundle {
 		{"user_disabled", "先启用该账号，或选择其他用户", "Enable the account first, or choose another user"},
 		{"credit_delta_invalid", "输入 1–10000 之间的非零数值", "Enter a non-zero value between 1 and 10000"},
 		{"credit_insufficient", "只能扣减可用积分", "Only available credits can be withdrawn"},
+		{"colab_not_configured", "配置 COLAB_OAUTH_CLIENT_ID 后重启，或使用本地模拟连接", "Set COLAB_OAUTH_CLIENT_ID and restart, or use a local simulated connection"},
+		{"colab_oauth_failed", "重新点击连接并完成 Google 授权", "Click connect again and finish Google authorization"},
+		{"colab_busy", "等待会话释放后再断开", "Wait for the session to be released"},
 	} {
 		add("error."+entry.code+".action", entry.zh, entry.en)
 	}

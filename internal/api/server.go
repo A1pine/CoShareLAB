@@ -11,6 +11,7 @@ import (
 	"io"
 	"log/slog"
 	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -19,6 +20,7 @@ import (
 
 	"github.com/cosharelab/cosharelab/internal/app"
 	"github.com/cosharelab/cosharelab/internal/auth"
+	"github.com/cosharelab/cosharelab/internal/colabauth"
 	"github.com/cosharelab/cosharelab/internal/domain"
 	"github.com/cosharelab/cosharelab/internal/i18n"
 	"github.com/cosharelab/cosharelab/internal/ledger"
@@ -28,6 +30,7 @@ import (
 type Config struct {
 	Service       *app.Service
 	Auth          *auth.Service
+	Colab         *colabauth.Service
 	StaticDir     string
 	AllowedOrigin string
 	Logger        *slog.Logger
@@ -37,6 +40,7 @@ type Config struct {
 type Server struct {
 	svc    *app.Service
 	auth   *auth.Service
+	colab  *colabauth.Service
 	mux    *http.ServeMux
 	static string
 	origin string
@@ -55,7 +59,7 @@ func New(cfg Config) *Server {
 	if origin == "" {
 		origin = "*"
 	}
-	s := &Server{svc: cfg.Service, auth: cfg.Auth, mux: http.NewServeMux(),
+	s := &Server{svc: cfg.Service, auth: cfg.Auth, colab: cfg.Colab, mux: http.NewServeMux(),
 		static: cfg.StaticDir, origin: origin, logger: logger}
 	s.routes()
 	return s
@@ -105,6 +109,12 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("POST /v1/admin/invites/{id}/revoke", s.handleAdminRevokeInvite)
 	s.mux.HandleFunc("GET /v1/admin/credits", s.handleAdminCredits)
 	s.mux.HandleFunc("POST /v1/admin/users/{username}/credits", s.handleAdminAdjustCredits)
+	s.mux.HandleFunc("GET /v1/admin/colab", s.handleAdminColab)
+	s.mux.HandleFunc("POST /v1/admin/colab/connect", s.handleAdminColabConnect)
+	s.mux.HandleFunc("GET /v1/admin/colab/callback", s.handleAdminColabCallback)
+	s.mux.HandleFunc("POST /v1/admin/colab/dev-connect", s.handleAdminColabDevConnect)
+	s.mux.HandleFunc("POST /v1/admin/colab/accounts/{id}/probe", s.handleAdminColabProbe)
+	s.mux.HandleFunc("DELETE /v1/admin/colab/accounts/{id}", s.handleAdminColabDisconnect)
 
 	if s.static != "" {
 		if info, err := os.Stat(s.static); err == nil && info.IsDir() {
@@ -118,7 +128,8 @@ func (s *Server) routes() {
 func (s *Server) withAuth(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		public := r.URL.Path == "/v1/health" || r.URL.Path == "/v1/auth/login" ||
-			r.URL.Path == "/v1/auth/register" || r.URL.Path == "/v1/auth/config"
+			r.URL.Path == "/v1/auth/register" || r.URL.Path == "/v1/auth/config" ||
+			r.URL.Path == "/v1/admin/colab/callback"
 		if !strings.HasPrefix(r.URL.Path, "/v1/") || public {
 			next.ServeHTTP(w, r)
 			return
@@ -874,6 +885,128 @@ func (s *Server) handleAdminAdjustCredits(w http.ResponseWriter, r *http.Request
 	})
 }
 
+// ---- admin: Colab authentication -----------------------------------------
+
+func (s *Server) colabConfigured(w http.ResponseWriter, r *http.Request) bool {
+	if s.colab == nil {
+		writeError(w, http.StatusServiceUnavailable, "colab_unavailable",
+			s.svc.Translate(localeOf(r), "error.colab_unavailable.message", nil), "")
+		return false
+	}
+	return true
+}
+
+func (s *Server) handleAdminColab(w http.ResponseWriter, r *http.Request) {
+	if _, ok := s.requireAdmin(w, r); !ok || !s.colabConfigured(w, r) {
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"configured":  s.colab.Configured(),
+		"devMode":     s.colab.DevMode(),
+		"provider":    s.colab.Provider(),
+		"redirectUrl": s.colab.RedirectURL(),
+		"consoleUrl":  s.colab.ConsoleURL(),
+		"scopes":      s.colab.Scopes(),
+		"accounts":    s.colab.Accounts(),
+	})
+}
+
+func (s *Server) handleAdminColabConnect(w http.ResponseWriter, r *http.Request) {
+	user, ok := s.requireAdmin(w, r)
+	if !ok || !s.colabConfigured(w, r) {
+		return
+	}
+	authURL, err := s.colab.Start(user.Username)
+	if err != nil {
+		s.writeError(w, r, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"authorizationUrl": authURL})
+}
+
+func (s *Server) handleAdminColabCallback(w http.ResponseWriter, r *http.Request) {
+	if s.colab == nil {
+		http.Redirect(w, r, "/?colab=error&reason=unavailable", http.StatusFound)
+		return
+	}
+	if reason := r.URL.Query().Get("error"); reason != "" {
+		s.redirectColab(w, r, "error", reason)
+		return
+	}
+	account, err := s.colab.Complete(r.Context(), r.URL.Query().Get("code"), r.URL.Query().Get("state"))
+	if err != nil {
+		s.logger.Warn("colab oauth callback", "error", err)
+		s.redirectColab(w, r, "error", "oauth_failed")
+		return
+	}
+	s.logger.Info("colab account connected", "email", account.Email, "mode", account.Mode)
+	s.redirectColab(w, r, "connected", "")
+}
+
+func (s *Server) redirectColab(w http.ResponseWriter, r *http.Request, status, reason string) {
+	target := s.colab.ConsoleURL()
+	if target == "" {
+		target = "/admin"
+	}
+	parsed, err := url.Parse(target)
+	if err != nil {
+		http.Redirect(w, r, "/?colab="+status, http.StatusFound)
+		return
+	}
+	query := parsed.Query()
+	query.Set("colab", status)
+	if reason != "" {
+		query.Set("reason", reason)
+	}
+	parsed.RawQuery = query.Encode()
+	http.Redirect(w, r, parsed.String(), http.StatusFound)
+}
+
+func (s *Server) handleAdminColabDevConnect(w http.ResponseWriter, r *http.Request) {
+	if _, ok := s.requireAdmin(w, r); !ok || !s.colabConfigured(w, r) {
+		return
+	}
+	var request struct {
+		Email  string `json:"email"`
+		Label  string `json:"label"`
+		Region string `json:"region"`
+	}
+	if err := decodeJSON(r, &request); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid_json",
+			s.svc.Translate(localeOf(r), "error.invalid_json.message", nil), "")
+		return
+	}
+	account, err := s.colab.DevConnect(r.Context(), request.Email, request.Label, request.Region)
+	if err != nil {
+		s.writeError(w, r, err)
+		return
+	}
+	writeJSON(w, http.StatusCreated, account)
+}
+
+func (s *Server) handleAdminColabProbe(w http.ResponseWriter, r *http.Request) {
+	if _, ok := s.requireAdmin(w, r); !ok || !s.colabConfigured(w, r) {
+		return
+	}
+	account, err := s.colab.Probe(r.Context(), r.PathValue("id"))
+	if err != nil {
+		s.writeError(w, r, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, account)
+}
+
+func (s *Server) handleAdminColabDisconnect(w http.ResponseWriter, r *http.Request) {
+	if _, ok := s.requireAdmin(w, r); !ok || !s.colabConfigured(w, r) {
+		return
+	}
+	if err := s.colab.Disconnect(r.PathValue("id")); err != nil {
+		s.writeError(w, r, err)
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
+
 // ---- event stream --------------------------------------------------------
 
 // handleEventStream streams control-plane events as Server-Sent Events. The
@@ -1018,6 +1151,24 @@ func (s *Server) writeError(w http.ResponseWriter, r *http.Request, err error) {
 	case errors.Is(err, auth.ErrInviteNotFound):
 		writeError(w, http.StatusNotFound, "not_found",
 			s.svc.Translate(locale, "error.not_found.message", nil), "")
+	case errors.Is(err, colabauth.ErrNotConfigured):
+		writeError(w, http.StatusBadRequest, "colab_not_configured",
+			s.svc.Translate(locale, "error.colab_not_configured.message", nil), "")
+	case errors.Is(err, colabauth.ErrDevDisabled):
+		writeError(w, http.StatusForbidden, "colab_dev_disabled",
+			s.svc.Translate(locale, "error.colab_dev_disabled.message", nil), "")
+	case errors.Is(err, colabauth.ErrInvalidInput):
+		writeError(w, http.StatusBadRequest, "colab_invalid_input",
+			s.svc.Translate(locale, "error.colab_invalid_input.message", nil), "")
+	case errors.Is(err, colabauth.ErrBusy):
+		writeError(w, http.StatusConflict, "colab_busy",
+			s.svc.Translate(locale, "error.colab_busy.message", nil), "")
+	case errors.Is(err, colabauth.ErrNoProvider):
+		writeError(w, http.StatusServiceUnavailable, "colab_unavailable",
+			s.svc.Translate(locale, "error.colab_unavailable.message", nil), "")
+	case errors.Is(err, colabauth.ErrOAuth), errors.Is(err, colabauth.ErrInvalidState):
+		writeError(w, http.StatusBadGateway, "colab_oauth_failed",
+			s.svc.Translate(locale, "error.colab_oauth_failed.message", nil), "")
 	case errors.Is(err, app.ErrForbidden):
 		writeError(w, http.StatusForbidden, "forbidden",
 			s.svc.Translate(locale, "error.project_forbidden.message", nil), "")
