@@ -22,6 +22,7 @@ import (
 	"github.com/cosharelab/cosharelab/internal/app"
 	"github.com/cosharelab/cosharelab/internal/auth"
 	"github.com/cosharelab/cosharelab/internal/colabauth"
+	"github.com/cosharelab/cosharelab/internal/colabcli"
 	"github.com/cosharelab/cosharelab/internal/domain"
 	"github.com/cosharelab/cosharelab/internal/ledger"
 	"github.com/cosharelab/cosharelab/internal/provider"
@@ -144,6 +145,12 @@ func main() {
 		}
 	}
 	colab := colabauth.New(colabConfig, adapter)
+	cli := colabcli.New(colabcli.Config{
+		Binary:      os.Getenv("COLAB_CLI_BIN"),
+		Gcloud:      os.Getenv("COLAB_CLI_GCLOUD"),
+		AuthMode:    os.Getenv("COLAB_CLI_AUTH"),
+		OAuthConfig: os.Getenv("COLAB_CLI_OAUTH_CONFIG"),
+	})
 	proxyPool := proxy.New(proxy.Config{IPInfoURL: os.Getenv("PROXY_IPINFO_URL")})
 	logger.Info("colab authentication", "oauth", colab.Configured(), "devMode", colab.DevMode(),
 		"redirect", colab.RedirectURL())
@@ -151,7 +158,7 @@ func main() {
 	server := &http.Server{
 		Addr: *addr,
 		Handler: api.New(api.Config{
-			Service: svc, Auth: accounts, Colab: colab, Proxy: proxyPool,
+			Service: svc, Auth: accounts, Colab: colab, CLI: cli, Proxy: proxyPool,
 			StaticDir: *staticDir, Logger: logger,
 		}).Handler(),
 		ReadHeaderTimeout: 5 * time.Second,
