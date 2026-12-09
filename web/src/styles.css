@@ -2873,3 +2873,28 @@ p {
     padding-top: 12px;
   }
 }
+
+/* ---- proxy pool ---------------------------------------------------------- */
+
+.proxy-form {
+  display: grid;
+  grid-template-columns: minmax(150px, 0.8fr) minmax(260px, 1.6fr) auto;
+  gap: 14px;
+  align-items: end;
+}
+
+.colab-dev-form {
+  grid-template-columns: minmax(150px, 1.2fr) minmax(130px, 1fr) 100px minmax(150px, 1fr) auto;
+}
+
+@media (max-width: 1080px) {
+  .proxy-form {
+    grid-template-columns: 1fr;
+  }
+  .colab-dev-form {
+    grid-template-columns: 1fr 1fr;
+  }
+  .colab-dev-form .button {
+    grid-column: 1 / -1;
+  }
+}

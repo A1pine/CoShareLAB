@@ -360,6 +360,43 @@ export interface UserCredits {
   wallet: Money;
 }
 
+export interface ProxyItem {
+  id: string;
+  label: string;
+  endpoint: string;
+  scheme: string;
+  host: string;
+  port: string;
+  status: "untested" | "healthy" | "degraded" | "down";
+  ip?: string;
+  country?: string;
+  city?: string;
+  org?: string;
+  latencyMs: number;
+  attempts: number;
+  successes: number;
+  successRate: number;
+  qualityScore: number;
+  grade: "untested" | "excellent" | "good" | "fair" | "poor";
+  lastError?: string;
+  lastCheckedAt?: string;
+  createdAt: string;
+}
+
+export interface ProxySummary {
+  total: number;
+  healthy: number;
+  degraded: number;
+  down: number;
+  untested: number;
+  averageScore: number;
+}
+
+export interface ProxyPool {
+  proxies: ProxyItem[];
+  summary: ProxySummary;
+}
+
 export interface ColabAccount {
   id: string;
   email: string;
@@ -367,6 +404,7 @@ export interface ColabAccount {
   region: string;
   mode: "oauth" | "simulated";
   status: string;
+  proxyId?: string;
   scopes?: string[];
   connectedAt: string;
   lastProbeAt?: string;
@@ -542,7 +580,7 @@ export const api = {
   adminColabConnect() {
     return request<{ authorizationUrl: string }>("/v1/admin/colab/connect", { method: "POST" });
   },
-  adminColabDevConnect(payload: { email: string; label: string; region: string }) {
+  adminColabDevConnect(payload: { email: string; label: string; region: string; proxyId?: string }) {
     return request<ColabAccount>("/v1/admin/colab/dev-connect", {
       method: "POST",
       body: JSON.stringify(payload),
@@ -552,6 +590,24 @@ export const api = {
     return request<ColabAccount>(`/v1/admin/colab/accounts/${encodeURIComponent(id)}/probe`, {
       method: "POST",
     });
+  },
+  adminColabAssignProxy(id: string, proxyId: string) {
+    return request<ColabAccount>(`/v1/admin/colab/accounts/${encodeURIComponent(id)}/proxy`, {
+      method: "PUT",
+      body: JSON.stringify({ proxyId }),
+    });
+  },
+  adminProxies() {
+    return request<ProxyPool>("/v1/admin/proxies");
+  },
+  adminAddProxy(payload: { label: string; url: string }) {
+    return request<ProxyItem>("/v1/admin/proxies", { method: "POST", body: JSON.stringify(payload) });
+  },
+  adminTestProxy(id: string) {
+    return request<ProxyItem>(`/v1/admin/proxies/${encodeURIComponent(id)}/test`, { method: "POST" });
+  },
+  adminDeleteProxy(id: string) {
+    return request<null>(`/v1/admin/proxies/${encodeURIComponent(id)}`, { method: "DELETE" });
   },
   adminColabDisconnect(id: string) {
     return request<null>(`/v1/admin/colab/accounts/${encodeURIComponent(id)}`, { method: "DELETE" });

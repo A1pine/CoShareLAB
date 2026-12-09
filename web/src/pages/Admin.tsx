@@ -6,7 +6,7 @@ import { formatCredits, formatDateTime } from "../format";
 import { usePolling } from "../hooks";
 import { useI18n } from "../i18n";
 
-type Tab = "users" | "invites" | "credits" | "colab" | "platform";
+type Tab = "users" | "invites" | "credits" | "colab" | "proxies" | "platform";
 
 export function Admin() {
   const { t } = useI18n();
@@ -63,6 +63,15 @@ export function Admin() {
         <button
           type="button"
           role="tab"
+          aria-selected={tab === "proxies"}
+          className={`filters__item ${tab === "proxies" ? "is-active" : ""}`}
+          onClick={() => setTab("proxies")}
+        >
+          {t("admin.tabs.proxies")}
+        </button>
+        <button
+          type="button"
+          role="tab"
           aria-selected={tab === "platform"}
           className={`filters__item ${tab === "platform" ? "is-active" : ""}`}
           onClick={() => setTab("platform")}
@@ -79,6 +88,8 @@ export function Admin() {
           <CreditsPanel />
         ) : tab === "colab" ? (
           <ColabPanel />
+        ) : tab === "proxies" ? (
+          <ProxyPanel />
         ) : (
           <PlatformPanel />
         ))}
@@ -581,8 +592,10 @@ function CreditsPanel() {
 function ColabPanel() {
   const { t, lang } = useI18n();
   const state = usePolling(api.adminColab, [lang], 6000);
+  const proxiesState = usePolling(api.adminProxies, [lang], 8000);
+  const proxies = proxiesState.data?.proxies ?? [];
   const [notice] = useState(() => new URLSearchParams(window.location.search).get("colab"));
-  const [dev, setDev] = useState({ email: "", label: "", region: "local" });
+  const [dev, setDev] = useState({ email: "", label: "", region: "local", proxyId: "" });
   const [busy, setBusy] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [confirmDisconnect, setConfirmDisconnect] = useState<string | null>(null);
@@ -612,8 +625,8 @@ function ColabPanel() {
   const devConnect = async (event: FormEvent) => {
     event.preventDefault();
     await run("dev-connect", async () => {
-      await api.adminColabDevConnect(dev);
-      setDev({ email: "", label: "", region: "local" });
+      await api.adminColabDevConnect({ ...dev, proxyId: dev.proxyId || undefined });
+      setDev({ email: "", label: "", region: "local", proxyId: "" });
       state.reload();
     });
   };
@@ -628,6 +641,12 @@ function ColabPanel() {
     run(`disconnect:${id}`, async () => {
       await api.adminColabDisconnect(id);
       setConfirmDisconnect(null);
+      state.reload();
+    });
+
+  const assignProxy = (id: string, proxyId: string) =>
+    run(`proxy:${id}`, async () => {
+      await api.adminColabAssignProxy(id, proxyId);
       state.reload();
     });
 
@@ -686,7 +705,7 @@ COLAB_OAUTH_REDIRECT_URL=${redirectUrl}`}</pre>
             {devMode ? (
               <>
                 <p className="panel__aside">{t("admin.colab.devHint")}</p>
-                <form className="user-create" onSubmit={devConnect}>
+                <form className="user-create colab-dev-form" onSubmit={devConnect}>
                   <label className="field">
                     <span className="field__label">{t("admin.colab.devEmail")}</span>
                     <input
@@ -713,6 +732,21 @@ COLAB_OAUTH_REDIRECT_URL=${redirectUrl}`}</pre>
                       onChange={(event) => setDev({ ...dev, region: event.target.value })}
                     />
                   </label>
+                  <label className="field">
+                    <span className="field__label">{t("admin.colab.proxy")}</span>
+                    <select
+                      className="select"
+                      value={dev.proxyId}
+                      onChange={(event) => setDev({ ...dev, proxyId: event.target.value })}
+                    >
+                      <option value="">{t("admin.colab.noProxy")}</option>
+                      {proxies.map((proxy) => (
+                        <option key={proxy.id} value={proxy.id}>
+                          {proxy.label} · {proxy.endpoint}
+                        </option>
+                      ))}
+                    </select>
+                  </label>
                   <Button type="submit" variant="primary" loading={busy === "dev-connect"}>
                     {t("admin.colab.devConnect")}
                   </Button>
@@ -736,6 +770,7 @@ COLAB_OAUTH_REDIRECT_URL=${redirectUrl}`}</pre>
               <tr>
                 <th>{t("admin.colab.accounts")}</th>
                 <th>{t("admin.colab.region")}</th>
+                <th>{t("admin.colab.proxy")}</th>
                 <th>{t("admin.users.status")}</th>
                 <th className="is-numeric">{t("admin.colab.credits")}</th>
                 <th className="is-numeric">{t("admin.colab.sessions")}</th>
@@ -754,6 +789,22 @@ COLAB_OAUTH_REDIRECT_URL=${redirectUrl}`}</pre>
                     </span>
                   </td>
                   <td>{account.region}</td>
+                  <td>
+                    <select
+                      className="select select--compact"
+                      value={account.proxyId ?? ""}
+                      onChange={(event) => assignProxy(account.id, event.target.value)}
+                      disabled={busy === `proxy:${account.id}`}
+                      aria-label={t("admin.colab.proxy")}
+                    >
+                      <option value="">{t("admin.colab.noProxy")}</option>
+                      {proxies.map((proxy) => (
+                        <option key={proxy.id} value={proxy.id}>
+                          {proxy.label}
+                        </option>
+                      ))}
+                    </select>
+                  </td>
                   <td>
                     <Chip tone={statusTone(account.status)} dot>
                       {t(`admin.colab.status${account.status.charAt(0).toUpperCase()}${account.status.slice(1)}`)}
@@ -777,6 +828,181 @@ COLAB_OAUTH_REDIRECT_URL=${redirectUrl}`}</pre>
                       ) : (
                         <Button size="sm" variant="danger" onClick={() => setConfirmDisconnect(account.id)}>
                           {t("admin.colab.disconnect")}
+                        </Button>
+                      )}
+                    </div>
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        )}
+      </Panel>
+    </div>
+  );
+}
+
+
+function ProxyPanel() {
+  const { t, lang } = useI18n();
+  const state = usePolling(api.adminProxies, [lang], 6000);
+  const [draft, setDraft] = useState({ label: "", url: "" });
+  const [busy, setBusy] = useState<string | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const [confirmDelete, setConfirmDelete] = useState<string | null>(null);
+
+  const run = async (key: string, action: () => Promise<void>) => {
+    setBusy(key);
+    setError(null);
+    try {
+      await action();
+    } catch (cause) {
+      if (cause instanceof ApiError) {
+        setError(cause.action ? `${cause.message} · ${cause.action}` : cause.message);
+      } else {
+        setError(cause instanceof Error ? cause.message : String(cause));
+      }
+    } finally {
+      setBusy(null);
+    }
+  };
+
+  const add = async (event: FormEvent) => {
+    event.preventDefault();
+    await run("add", async () => {
+      await api.adminAddProxy(draft);
+      setDraft({ label: "", url: "" });
+      state.reload();
+    });
+  };
+
+  const test = (id: string) =>
+    run(`test:${id}`, async () => {
+      await api.adminTestProxy(id);
+      state.reload();
+    });
+
+  const remove = (id: string) =>
+    run(`delete:${id}`, async () => {
+      await api.adminDeleteProxy(id);
+      setConfirmDelete(null);
+      state.reload();
+    });
+
+  if (state.error && !state.data) return <ErrorState message={state.error} onRetry={state.reload} />;
+  if (!state.data) return <LoadingState />;
+  const { proxies, summary } = state.data;
+
+  const statusTone = (status: string): "live" | "warm" | "bad" | "quiet" => {
+    if (status === "healthy") return "live";
+    if (status === "degraded") return "warm";
+    if (status === "down") return "bad";
+    return "quiet";
+  };
+  const gradeTone = (grade: string): "live" | "warm" | "bad" | "quiet" => {
+    if (grade === "excellent" || grade === "good") return "live";
+    if (grade === "fair") return "warm";
+    if (grade === "poor") return "bad";
+    return "quiet";
+  };
+
+  return (
+    <div className="admin-stack">
+      <section className="wallet-strip">
+        <Stat label={t("admin.proxies.total")} value={summary.total} />
+        <Stat label={t("admin.proxies.healthy")} value={summary.healthy} tone="green" />
+        <Stat label={t("admin.proxies.degraded")} value={summary.degraded} />
+        <Stat label={t("admin.proxies.down")} value={summary.down} />
+        <Stat label={t("admin.proxies.average")} value={summary.averageScore.toFixed(1)} />
+      </section>
+
+      <Panel title={t("admin.proxies.add")} subtitle={t("admin.proxies.subtitle")}>
+        <form className="proxy-form" onSubmit={add}>
+          <label className="field">
+            <span className="field__label">{t("admin.proxies.label")}</span>
+            <input
+              className="input"
+              value={draft.label}
+              placeholder={t("admin.proxies.labelPlaceholder")}
+              onChange={(event) => setDraft({ ...draft, label: event.target.value })}
+            />
+          </label>
+          <label className="field">
+            <span className="field__label">{t("admin.proxies.url")}</span>
+            <input
+              className="input mono"
+              value={draft.url}
+              placeholder={t("admin.proxies.urlPlaceholder")}
+              required
+              onChange={(event) => setDraft({ ...draft, url: event.target.value })}
+            />
+          </label>
+          <Button type="submit" variant="primary" loading={busy === "add"}>
+            {t("admin.proxies.addAction")}
+          </Button>
+        </form>
+      </Panel>
+
+      {error && <p className="inline-error" role="alert">{t("admin.proxies.error")}: {error}</p>}
+
+      <Panel title={t("admin.proxies.title")} subtitle={t("admin.proxies.subtitle")} className="table-panel">
+        {proxies.length === 0 ? (
+          <EmptyState>{t("admin.proxies.empty")}</EmptyState>
+        ) : (
+          <table className="data-table">
+            <thead>
+              <tr>
+                <th>{t("admin.proxies.endpoint")}</th>
+                <th>{t("admin.proxies.status")}</th>
+                <th>{t("admin.proxies.ip")}</th>
+                <th>{t("admin.proxies.geo")}</th>
+                <th className="is-numeric">{t("admin.proxies.latency")}</th>
+                <th className="is-numeric">{t("admin.proxies.successRate")}</th>
+                <th>{t("admin.proxies.quality")}</th>
+                <th>{t("admin.proxies.lastChecked")}</th>
+                <th>{t("admin.users.actions")}</th>
+              </tr>
+            </thead>
+            <tbody>
+              {proxies.map((proxy) => (
+                <tr key={proxy.id}>
+                  <td>
+                    <span className="table-title">{proxy.label}</span>
+                    <span className="table-meta mono">{proxy.endpoint}</span>
+                  </td>
+                  <td>
+                    <Chip tone={statusTone(proxy.status)} dot>
+                      {t(`admin.proxies.status.${proxy.status}`)}
+                    </Chip>
+                  </td>
+                  <td className="mono">{proxy.ip || "—"}</td>
+                  <td>
+                    <span className="table-title">{proxy.country || "—"}{proxy.city ? ` · ${proxy.city}` : ""}</span>
+                    <span className="table-meta">{proxy.org || "—"}</span>
+                  </td>
+                  <td className="is-numeric mono">{proxy.status === "untested" ? "—" : `${proxy.latencyMs} ms`}</td>
+                  <td className="is-numeric mono">{proxy.successRate.toFixed(1)}%</td>
+                  <td>
+                    <Chip tone={gradeTone(proxy.grade)}>
+                      {proxy.qualityScore} · {t(`admin.proxies.grade.${proxy.grade}`)}
+                    </Chip>
+                  </td>
+                  <td className="table-meta">{formatDateTime(proxy.lastCheckedAt, lang)}</td>
+                  <td>
+                    <div className="row-actions">
+                      <Button size="sm" onClick={() => test(proxy.id)} loading={busy === `test:${proxy.id}`}>
+                        {t("admin.proxies.test")}
+                      </Button>
+                      {confirmDelete === proxy.id ? (
+                        <>
+                          <Button size="sm" variant="danger" onClick={() => remove(proxy.id)} loading={busy === `delete:${proxy.id}`}>
+                            {t("admin.proxies.confirmDelete")}
+                          </Button>
+                          <Button size="sm" onClick={() => setConfirmDelete(null)}>{t("admin.proxies.cancel")}</Button>
+                        </>
+                      ) : (
+                        <Button size="sm" variant="danger" onClick={() => setConfirmDelete(proxy.id)}>
+                          {t("admin.proxies.delete")}
                         </Button>
                       )}
                     </div>
