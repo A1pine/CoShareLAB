@@ -629,3 +629,107 @@ func TestLoginEndpointRejectsBadPassword(t *testing.T) {
 		t.Fatalf("bad login = %d", response.StatusCode)
 	}
 }
+
+func TestInviteRegistrationFlow(t *testing.T) {
+	server := newServer(t)
+	var config struct {
+		RegistrationEnabled bool `json:"registrationEnabled"`
+		InviteRequired      bool `json:"inviteRequired"`
+	}
+	if code := getJSONAs(t, server.URL+"/v1/auth/config", "", &config); code != 200 {
+		t.Fatalf("config = %d", code)
+	}
+	if !config.RegistrationEnabled || !config.InviteRequired {
+		t.Fatalf("config = %+v", config)
+	}
+
+	if code, _ := postJSONAs(t, server.URL+"/v1/admin/invites", env.tokens["lin"],
+		map[string]any{"maxUses": 1}); code != 403 {
+		t.Fatalf("member create invite = %d", code)
+	}
+
+	code, raw := postJSONAs(t, server.URL+"/v1/admin/invites", env.tokens["admin"],
+		map[string]any{"maxUses": 1, "expiresInHours": 24, "note": "qa"})
+	if code != 201 {
+		t.Fatalf("create invite = %d %s", code, raw)
+	}
+	var created struct {
+		Invite auth.Invite `json:"invite"`
+		Code   string      `json:"code"`
+	}
+	if err := json.Unmarshal(raw, &created); err != nil {
+		t.Fatal(err)
+	}
+	if created.Code == "" || created.Invite.CodeHint == "" || created.Invite.Uses != 0 {
+		t.Fatalf("invite = %+v code=%q", created.Invite, created.Code)
+	}
+
+	code, raw = postJSONAs(t, server.URL+"/v1/auth/register", "",
+		map[string]any{
+			"username": "newbie2", "displayName": "Newbie Two",
+			"password": "correct-horse", "inviteCode": created.Code,
+		})
+	if code != 201 {
+		t.Fatalf("register = %d %s", code, raw)
+	}
+	var registered struct {
+		Token string    `json:"token"`
+		User  auth.User `json:"user"`
+	}
+	_ = json.Unmarshal(raw, &registered)
+	if registered.Token == "" || registered.User.Username != "newbie2" {
+		t.Fatalf("registered = %+v", registered)
+	}
+	var projects struct {
+		Projects []domain.Project `json:"projects"`
+	}
+	if code := getJSONAs(t, server.URL+"/v1/projects", registered.Token, &projects); code != 200 || len(projects.Projects) != 1 {
+		t.Fatalf("registered workspace = %d %+v", code, projects)
+	}
+
+	code, raw = postJSONAs(t, server.URL+"/v1/auth/register", "",
+		map[string]any{
+			"username": "newbie3", "password": "correct-horse", "inviteCode": created.Code,
+		})
+	if code != 403 {
+		t.Fatalf("exhausted = %d %s", code, raw)
+	}
+	var errorBody api.ErrorBody
+	_ = json.Unmarshal(raw, &errorBody)
+	if errorBody.Error.Code != "invite_exhausted" {
+		t.Fatalf("error = %+v", errorBody)
+	}
+
+	var listed struct {
+		Invites []auth.Invite `json:"invites"`
+	}
+	if code := getJSONAs(t, server.URL+"/v1/admin/invites", env.tokens["admin"], &listed); code != 200 ||
+		len(listed.Invites) != 1 || listed.Invites[0].Uses != 1 {
+		t.Fatalf("listed = %d %+v", code, listed)
+	}
+
+	_, raw = postJSONAs(t, server.URL+"/v1/admin/invites", env.tokens["admin"],
+		map[string]any{"maxUses": 5})
+	var second struct {
+		Invite auth.Invite `json:"invite"`
+	}
+	_ = json.Unmarshal(raw, &second)
+	if code, _ := doJSON(t, http.MethodPost,
+		server.URL+"/v1/admin/invites/"+second.Invite.ID+"/revoke", env.tokens["admin"], nil, nil); code != 204 {
+		t.Fatalf("revoke = %d", code)
+	}
+}
+
+func TestRegistrationRejectsWeakPassword(t *testing.T) {
+	server := newServer(t)
+	code, raw := postJSONAs(t, server.URL+"/v1/auth/register", "",
+		map[string]any{"username": "weakuser", "password": "short", "inviteCode": "nope"})
+	if code != 400 {
+		t.Fatalf("weak = %d %s", code, raw)
+	}
+	var body api.ErrorBody
+	_ = json.Unmarshal(raw, &body)
+	if body.Error.Code != "weak_password" {
+		t.Fatalf("error = %+v", body)
+	}
+}

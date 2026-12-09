@@ -66,7 +66,9 @@ func (s *Server) Handler() http.Handler {
 
 func (s *Server) routes() {
 	s.mux.HandleFunc("GET /v1/health", s.handleHealth)
+	s.mux.HandleFunc("GET /v1/auth/config", s.handleAuthConfig)
 	s.mux.HandleFunc("POST /v1/auth/login", s.handleLogin)
+	s.mux.HandleFunc("POST /v1/auth/register", s.handleRegister)
 	s.mux.HandleFunc("POST /v1/auth/logout", s.handleLogout)
 	s.mux.HandleFunc("GET /v1/auth/me", s.handleMe)
 
@@ -91,6 +93,9 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("PATCH /v1/admin/users/{username}", s.handleAdminUpdateUser)
 	s.mux.HandleFunc("POST /v1/admin/users/{username}/reset-password", s.handleAdminResetPassword)
 	s.mux.HandleFunc("DELETE /v1/admin/users/{username}", s.handleAdminDeleteUser)
+	s.mux.HandleFunc("GET /v1/admin/invites", s.handleAdminInvites)
+	s.mux.HandleFunc("POST /v1/admin/invites", s.handleAdminCreateInvite)
+	s.mux.HandleFunc("POST /v1/admin/invites/{id}/revoke", s.handleAdminRevokeInvite)
 
 	if s.static != "" {
 		if info, err := os.Stat(s.static); err == nil && info.IsDir() {
@@ -103,8 +108,9 @@ func (s *Server) routes() {
 
 func (s *Server) withAuth(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if !strings.HasPrefix(r.URL.Path, "/v1/") ||
-			r.URL.Path == "/v1/health" || r.URL.Path == "/v1/auth/login" {
+		public := r.URL.Path == "/v1/health" || r.URL.Path == "/v1/auth/login" ||
+			r.URL.Path == "/v1/auth/register" || r.URL.Path == "/v1/auth/config"
+		if !strings.HasPrefix(r.URL.Path, "/v1/") || public {
 			next.ServeHTTP(w, r)
 			return
 		}
@@ -165,6 +171,48 @@ func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"token": token, "user": user})
+}
+
+func (s *Server) handleAuthConfig(w http.ResponseWriter, _ *http.Request) {
+	enabled := s.auth != nil && s.auth.RegistrationEnabled()
+	writeJSON(w, http.StatusOK, map[string]any{
+		"registrationEnabled": enabled,
+		"inviteRequired":      true,
+	})
+}
+
+func (s *Server) handleRegister(w http.ResponseWriter, r *http.Request) {
+	if s.auth == nil {
+		writeError(w, http.StatusInternalServerError, "internal", "authentication is not configured", "")
+		return
+	}
+	var request struct {
+		Username    string `json:"username"`
+		DisplayName string `json:"displayName"`
+		Password    string `json:"password"`
+		InviteCode  string `json:"inviteCode"`
+	}
+	if err := decodeJSON(r, &request); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid_json",
+			s.svc.Translate(localeOf(r), "error.invalid_json.message", nil), "")
+		return
+	}
+	token, user, err := s.auth.Register(auth.Spec{
+		Username: request.Username, DisplayName: request.DisplayName,
+	}, request.Password, request.InviteCode)
+	if err != nil {
+		s.writeError(w, r, err)
+		return
+	}
+	displayName := strings.TrimSpace(user.DisplayName)
+	if displayName == "" {
+		displayName = user.Username
+	}
+	if err := s.svc.EnsureWorkspace("proj_"+user.Username, displayName+" Workspace",
+		user.Username, displayName); err != nil {
+		s.logger.Error("provision workspace", "user", user.Username, "error", err)
+	}
+	writeJSON(w, http.StatusCreated, map[string]any{"token": token, "user": user})
 }
 
 func (s *Server) handleLogout(w http.ResponseWriter, r *http.Request) {
@@ -575,6 +623,62 @@ func (s *Server) handleAdminDeleteUser(w http.ResponseWriter, r *http.Request) {
 	w.WriteHeader(http.StatusNoContent)
 }
 
+// ---- admin: invitations --------------------------------------------------
+
+func (s *Server) handleAdminInvites(w http.ResponseWriter, r *http.Request) {
+	if _, ok := s.requireAdmin(w, r); !ok || s.auth == nil {
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"invites": s.auth.ListInvites()})
+}
+
+func (s *Server) handleAdminCreateInvite(w http.ResponseWriter, r *http.Request) {
+	user, ok := s.requireAdmin(w, r)
+	if !ok || s.auth == nil {
+		return
+	}
+	var request struct {
+		MaxUses        int    `json:"maxUses"`
+		ExpiresInHours int    `json:"expiresInHours"`
+		Note           string `json:"note"`
+	}
+	if err := decodeJSON(r, &request); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid_json",
+			s.svc.Translate(localeOf(r), "error.invalid_json.message", nil), "")
+		return
+	}
+	if request.MaxUses <= 0 {
+		request.MaxUses = 1
+	}
+	if request.MaxUses > 100 {
+		request.MaxUses = 100
+	}
+	if request.ExpiresInHours <= 0 {
+		request.ExpiresInHours = 168
+	}
+	if request.ExpiresInHours > 2160 {
+		request.ExpiresInHours = 2160
+	}
+	expiresAt := time.Now().Add(time.Duration(request.ExpiresInHours) * time.Hour)
+	invite, code, err := s.auth.CreateInvite(user.Username, request.MaxUses, &expiresAt, request.Note)
+	if err != nil {
+		s.writeError(w, r, err)
+		return
+	}
+	writeJSON(w, http.StatusCreated, map[string]any{"invite": invite, "code": code})
+}
+
+func (s *Server) handleAdminRevokeInvite(w http.ResponseWriter, r *http.Request) {
+	if _, ok := s.requireAdmin(w, r); !ok || s.auth == nil {
+		return
+	}
+	if err := s.auth.RevokeInvite(r.PathValue("id")); err != nil {
+		s.writeError(w, r, err)
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
+
 // ---- event stream --------------------------------------------------------
 
 // handleEventStream streams control-plane events as Server-Sent Events. The
@@ -698,6 +802,27 @@ func (s *Server) writeError(w http.ResponseWriter, r *http.Request, err error) {
 	case errors.Is(err, auth.ErrLastAdmin):
 		writeError(w, http.StatusConflict, "last_admin",
 			s.svc.Translate(locale, "error.last_admin.message", nil), "")
+	case errors.Is(err, auth.ErrRegistrationClosed):
+		writeError(w, http.StatusForbidden, "registration_closed",
+			s.svc.Translate(locale, "error.registration_closed.message", nil), "")
+	case errors.Is(err, auth.ErrInviteInvalid):
+		writeError(w, http.StatusForbidden, "invite_invalid",
+			s.svc.Translate(locale, "error.invite_invalid.message", nil), "")
+	case errors.Is(err, auth.ErrInviteExpired):
+		writeError(w, http.StatusForbidden, "invite_expired",
+			s.svc.Translate(locale, "error.invite_expired.message", nil), "")
+	case errors.Is(err, auth.ErrInviteExhausted):
+		writeError(w, http.StatusForbidden, "invite_exhausted",
+			s.svc.Translate(locale, "error.invite_exhausted.message", nil), "")
+	case errors.Is(err, auth.ErrWeakPassword):
+		writeError(w, http.StatusBadRequest, "weak_password",
+			s.svc.Translate(locale, "error.weak_password.message", nil), "")
+	case errors.Is(err, auth.ErrInvalidUsername):
+		writeError(w, http.StatusBadRequest, "invalid_username",
+			s.svc.Translate(locale, "error.invalid_username.message", nil), "")
+	case errors.Is(err, auth.ErrInviteNotFound):
+		writeError(w, http.StatusNotFound, "not_found",
+			s.svc.Translate(locale, "error.not_found.message", nil), "")
 	case errors.Is(err, app.ErrNotFound):
 		writeError(w, http.StatusNotFound, "not_found", s.svc.Translate(locale, "error.not_found.message", nil), "")
 	default:
