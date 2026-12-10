@@ -24,6 +24,7 @@ import (
 	"github.com/cosharelab/cosharelab/internal/colabauth"
 	"github.com/cosharelab/cosharelab/internal/colabcli"
 	"github.com/cosharelab/cosharelab/internal/domain"
+	"github.com/cosharelab/cosharelab/internal/gdrive"
 	"github.com/cosharelab/cosharelab/internal/ledger"
 	"github.com/cosharelab/cosharelab/internal/notebook"
 	"github.com/cosharelab/cosharelab/internal/provider"
@@ -134,6 +135,11 @@ func main() {
 		OAuthConfig: os.Getenv("COLAB_CLI_OAUTH_CONFIG"),
 	})
 	proxyPool := proxy.New(proxy.Config{IPInfoURL: os.Getenv("PROXY_IPINFO_URL")})
+	gdriveMount := gdrive.New(gdrive.Config{
+		Rclone:    os.Getenv("RCLONE_BIN"),
+		Remote:    os.Getenv("GDRIVE_REMOTE"),
+		MountPath: os.Getenv("GDRIVE_MOUNT_PATH"),
+	})
 	sharedFolders := shared.New()
 	notebooks := notebook.New(notebook.Config{
 		Ledger: wallet, Catalog: catalog, Kernel: cli, Shared: sharedFolders, Clock: time.Now,
@@ -167,7 +173,7 @@ func main() {
 		Addr: *addr,
 		Handler: api.New(api.Config{
 			Service: svc, Auth: accounts, Colab: colab, CLI: cli, SmokeScript: *colabSmokeScript,
-			Notebooks: notebooks, Shared: sharedFolders, Proxy: proxyPool,
+			Notebooks: notebooks, Shared: sharedFolders, GDrive: gdriveMount, Proxy: proxyPool,
 			StaticDir: *staticDir, Logger: logger,
 		}).Handler(),
 		ReadHeaderTimeout: 5 * time.Second,
