@@ -52,6 +52,14 @@ type File struct {
 }
 
 // Folder is the public projection of a shared directory.
+// Root is the admin-selected CoShareLAB working directory inside a mounted
+// Google Drive or local filesystem.
+type Root struct {
+	Path     string    `json:"path"`
+	Provider Provider  `json:"provider"`
+	SetAt    time.Time `json:"setAt"`
+}
+
 type Folder struct {
 	ID        string                `json:"id"`
 	Name      string                `json:"name"`
@@ -66,6 +74,7 @@ type Folder struct {
 type Manager struct {
 	mu      sync.RWMutex
 	folders map[string]*Folder
+	root    *Root
 	now     func() time.Time
 }
 
@@ -90,14 +99,104 @@ func (m *Manager) Add(owner, name, path string, provider Provider) (Folder, erro
 	if name = strings.TrimSpace(name); name == "" {
 		name = filepath.Base(clean)
 	}
+	m.mu.Lock()
+	for _, existing := range m.folders {
+		if existing.Path == clean {
+			m.mu.Unlock()
+			return clone(existing), nil
+		}
+	}
 	folder := &Folder{
 		ID: "shr_" + randomHex(8), Name: name, Provider: provider, Path: clean,
 		OwnerID: owner, ACL: map[string]Permission{}, CreatedAt: m.now(),
 	}
-	m.mu.Lock()
 	m.folders[folder.ID] = folder
 	m.mu.Unlock()
 	return clone(folder), nil
+}
+
+// SetRoot configures the CoShareLAB working directory, creating it when the
+// parent mount exists. Only administrators call this.
+func (m *Manager) SetRoot(path string, provider Provider) (Root, error) {
+	clean, err := resolveRoot(path)
+	if err != nil {
+		return Root{}, err
+	}
+	if provider != ProviderLocal && provider != ProviderGDrive {
+		return Root{}, ErrInvalidPath
+	}
+	if err := os.MkdirAll(clean, 0o755); err != nil {
+		return Root{}, err
+	}
+	info, err := os.Stat(clean)
+	if err != nil || !info.IsDir() {
+		return Root{}, ErrInvalidPath
+	}
+	root := &Root{Path: clean, Provider: provider, SetAt: m.now()}
+	m.mu.Lock()
+	m.root = root
+	m.mu.Unlock()
+	return *root, nil
+}
+
+// Root returns the configured working directory.
+func (m *Manager) Root() (Root, bool) {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	if m.root == nil {
+		return Root{}, false
+	}
+	return *m.root, true
+}
+
+// Allocate creates (or reuses) a per-user directory under the root and grants
+// the user read/write access.
+func (m *Manager) Allocate(userID, directory string) (Folder, error) {
+	userID = strings.ToLower(strings.TrimSpace(userID))
+	if userID == "" {
+		return Folder{}, ErrForbidden
+	}
+	root, ok := m.Root()
+	if !ok {
+		return Folder{}, ErrInvalidPath
+	}
+	directory = strings.TrimSpace(directory)
+	if directory == "" {
+		directory = userID
+	}
+	segment, ok := safeSegment(directory)
+	if !ok {
+		return Folder{}, ErrUnsafePath
+	}
+	full := filepath.Join(root.Path, segment)
+	if err := os.MkdirAll(full, 0o755); err != nil {
+		return Folder{}, err
+	}
+	folder, err := m.Add("admin", segment, full, root.Provider)
+	if err != nil {
+		return Folder{}, err
+	}
+	return m.SetPermission(folder.ID, userID, PermissionWrite)
+}
+
+// RootDirectories lists direct subdirectories of the working root.
+func (m *Manager) RootDirectories() []string {
+	root, ok := m.Root()
+	if !ok {
+		return nil
+	}
+	entries, err := os.ReadDir(root.Path)
+	if err != nil {
+		return nil
+	}
+	out := make([]string, 0)
+	for _, entry := range entries {
+		if entry.IsDir() && !strings.HasPrefix(entry.Name(), ".") {
+			out = append(out, entry.Name())
+		}
+	}
+	sort.Strings(out)
+	return out
 }
 
 // SetPermission grants or replaces a user's access. An empty permission revokes.
@@ -290,6 +389,22 @@ func clone(folder *Folder) Folder {
 		out.ACL[user] = permission
 	}
 	return out
+}
+
+func safeSegment(value string) (string, bool) {
+	value = strings.TrimSpace(value)
+	if value == "" || value == "." || value == ".." {
+		return "", false
+	}
+	for _, r := range value {
+		switch {
+		case r >= 'a' && r <= 'z', r >= 'A' && r <= 'Z', r >= '0' && r <= '9':
+		case r == '.', r == '_', r == '-', r == ' ':
+		default:
+			return "", false
+		}
+	}
+	return value, true
 }
 
 func randomHex(size int) string {

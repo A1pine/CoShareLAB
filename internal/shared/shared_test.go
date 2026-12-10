@@ -85,3 +85,45 @@ func TestPermissionRevokeAndDelete(t *testing.T) {
 		t.Fatal("folder still exists")
 	}
 }
+
+func TestRootAndUserAllocation(t *testing.T) {
+	rootPath := filepath.Join(t.TempDir(), "CoShareLAB")
+	manager := shared.New()
+	root, err := manager.SetRoot(rootPath, shared.ProviderGDrive)
+	if err != nil || root.Path == "" {
+		t.Fatalf("set root: %v %+v", err, root)
+	}
+	if _, err := os.Stat(rootPath); err != nil {
+		t.Fatalf("root not created: %v", err)
+	}
+
+	folder, err := manager.Allocate("lin", "")
+	if err != nil {
+		t.Fatalf("allocate: %v", err)
+	}
+	if folder.ACL["lin"] != shared.PermissionWrite {
+		t.Fatalf("acl = %+v", folder.ACL)
+	}
+	if want := filepath.Join(rootPath, "lin"); folder.Path != want {
+		t.Fatalf("path = %q want %q", folder.Path, want)
+	}
+	if _, err := os.Stat(folder.Path); err != nil {
+		t.Fatalf("user directory not created: %v", err)
+	}
+	again, err := manager.Allocate("lin", "")
+	if err != nil || again.ID != folder.ID {
+		t.Fatalf("duplicate allocation = %+v %v", again, err)
+	}
+	if dirs := manager.RootDirectories(); len(dirs) != 1 || dirs[0] != "lin" {
+		t.Fatalf("root dirs = %+v", dirs)
+	}
+	if _, err := manager.Allocate("mei", "../escape"); err == nil {
+		t.Fatal("unsafe allocation accepted")
+	}
+}
+
+func TestAllocateRequiresRoot(t *testing.T) {
+	if _, err := shared.New().Allocate("lin", ""); err == nil {
+		t.Fatal("allocation without root must fail")
+	}
+}
