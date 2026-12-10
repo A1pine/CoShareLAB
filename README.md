@@ -265,6 +265,8 @@ cd web && npx tsc --noEmit && npm run build
   restarting the daemon resets them. Authenticated CLI kernel sessions are terminated on shutdown.
 - Shared folders read files from the backend host. `provider=gdrive` means a Drive directory mounted
   there; direct Google Drive API browsing is not implemented. Only root-level files are importable.
+- The admin-selected CoShareLAB GDrive root and its per-user allocations live in memory; the
+  directories themselves persist on the mounted drive.
 - Notebook files are limited to 1 MB at upload; cell outputs are stored as text (no rich display data).
 - A notebook kernel is a real Colab session and consumes real credits; stopping releases the VM.
 - Tokens are in-memory only, so restarting the daemon signs every browser out.

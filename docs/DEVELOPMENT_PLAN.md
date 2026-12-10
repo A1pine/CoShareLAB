@@ -376,3 +376,15 @@ Admins manage capacity, not projects.
   `/content/<name>` in the running kernel.
 - **Admin UI:** shared-folder creation and ACL grant/revoke; user UI only lists folders granted to
   that account. Deleting a folder removes the grant registry, not the files on disk.
+
+## 18. GDrive CoShareLAB root and user allocations
+
+- **Root:** `PUT /v1/admin/shared/root` stores an absolute mounted path and provider
+  (`gdrive` or `local`), creating the directory if the parent mount exists. `GET` returns the root,
+  configured flag and direct subdirectories.
+- **Allocation:** `POST /v1/admin/shared/allocations` creates/reuses `<root>/<directory>` (defaults to
+  the username), registers it as a shared folder and grants the user read/write ACL. Directory names
+  reject separators, `.`/`..` and unsupported characters. Access uses the existing shared-folder
+  list/import path, so allocated directories appear automatically in the user's Notebook import panel.
+- **Admin UI:** Shared folders tab shows the root, mount type, existing directories, a root form and
+  a user allocation form.
