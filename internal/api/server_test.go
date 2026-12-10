@@ -20,6 +20,7 @@ import (
 	"github.com/cosharelab/cosharelab/internal/colabauth"
 	"github.com/cosharelab/cosharelab/internal/colabcli"
 	"github.com/cosharelab/cosharelab/internal/domain"
+	"github.com/cosharelab/cosharelab/internal/gdrive"
 	"github.com/cosharelab/cosharelab/internal/ledger"
 	"github.com/cosharelab/cosharelab/internal/notebook"
 	"github.com/cosharelab/cosharelab/internal/provider"
@@ -89,10 +90,11 @@ func newServer(t *testing.T) *httptest.Server {
 		Shared: sharedFolders, Clock: clock,
 	})
 	proxyPool := proxy.New(proxy.Config{Checker: staticChecker{}})
+	gdriveMount := gdrive.New(gdrive.Config{Rclone: "/missing/rclone", Remote: "gdrive", MountPath: filepath.Join(t.TempDir(), "mnt")})
 	cli := colabcli.New(colabcli.Config{Binary: "/missing/colab", Gcloud: "/missing/gcloud", Timeout: time.Second})
 	server := httptest.NewServer(api.New(api.Config{
 		Service: svc, Auth: accounts, Colab: colab, CLI: cli, Proxy: proxyPool,
-		Notebooks: books, Shared: sharedFolders,
+		Notebooks: books, Shared: sharedFolders, GDrive: gdriveMount,
 	}).Handler())
 	t.Cleanup(server.Close)
 
@@ -1355,5 +1357,28 @@ func TestAdminSharedRootAndUserAllocation(t *testing.T) {
 	if code, _ := postJSONAs(t, server.URL+"/v1/admin/shared/allocations", admin,
 		map[string]any{"username": "lin", "directory": "../escape"}); code != 400 {
 		t.Fatalf("traversal allocation = %d", code)
+	}
+}
+
+func TestAdminGDriveMountGuards(t *testing.T) {
+	server := newServer(t)
+	admin := env.tokens["admin"]
+
+	var status gdrive.Status
+	if code := getJSONAs(t, server.URL+"/v1/admin/gdrive", admin, &status); code != 200 {
+		t.Fatalf("gdrive status = %d", code)
+	}
+	if status.RcloneInstalled || !strings.Contains(status.InstallHint, "rclone") {
+		t.Fatalf("status = %+v", status)
+	}
+	if code := getJSONAs(t, server.URL+"/v1/admin/gdrive", env.tokens["lin"], nil); code != 403 {
+		t.Fatalf("member gdrive = %d", code)
+	}
+	if code, _ := postJSONAs(t, server.URL+"/v1/admin/gdrive/mount", admin, map[string]any{}); code != 409 {
+		t.Fatalf("mount without rclone = %d", code)
+	}
+	if code, _ := doJSON(t, http.MethodPut, server.URL+"/v1/admin/gdrive/config", admin,
+		map[string]any{"remote": "bad name", "mountPath": "/tmp/x"}, nil); code != 400 {
+		t.Fatalf("invalid config = %d", code)
 	}
 }

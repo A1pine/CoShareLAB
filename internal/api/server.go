@@ -25,6 +25,7 @@ import (
 	"github.com/cosharelab/cosharelab/internal/colabauth"
 	"github.com/cosharelab/cosharelab/internal/colabcli"
 	"github.com/cosharelab/cosharelab/internal/domain"
+	"github.com/cosharelab/cosharelab/internal/gdrive"
 	"github.com/cosharelab/cosharelab/internal/i18n"
 	"github.com/cosharelab/cosharelab/internal/ledger"
 	"github.com/cosharelab/cosharelab/internal/notebook"
@@ -42,6 +43,7 @@ type Config struct {
 	Proxy         *proxy.Manager
 	Notebooks     *notebook.Manager
 	Shared        *shared.Manager
+	GDrive        *gdrive.Manager
 	StaticDir     string
 	AllowedOrigin string
 	Logger        *slog.Logger
@@ -57,6 +59,7 @@ type Server struct {
 	proxy  *proxy.Manager
 	books  *notebook.Manager
 	shared *shared.Manager
+	gdrive *gdrive.Manager
 	mux    *http.ServeMux
 	static string
 	origin string
@@ -77,7 +80,8 @@ func New(cfg Config) *Server {
 	}
 	s := &Server{svc: cfg.Service, auth: cfg.Auth, colab: cfg.Colab, cli: cfg.CLI,
 		smoke: cfg.SmokeScript, proxy: cfg.Proxy, books: cfg.Notebooks, shared: cfg.Shared,
-		mux: http.NewServeMux(), static: cfg.StaticDir, origin: origin, logger: logger}
+		gdrive: cfg.GDrive, mux: http.NewServeMux(), static: cfg.StaticDir, origin: origin,
+		logger: logger}
 	if s.smoke == "" {
 		s.smoke = "scripts/mnist_t4_smoke.py"
 	}
@@ -154,6 +158,11 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("POST /v1/admin/colab/accounts/{id}/probe", s.handleAdminColabProbe)
 	s.mux.HandleFunc("DELETE /v1/admin/colab/accounts/{id}", s.handleAdminColabDisconnect)
 	s.mux.HandleFunc("PUT /v1/admin/colab/accounts/{id}/proxy", s.handleAdminColabAssignProxy)
+	s.mux.HandleFunc("GET /v1/admin/gdrive", s.handleAdminGDrive)
+	s.mux.HandleFunc("PUT /v1/admin/gdrive/config", s.handleAdminGDriveConfig)
+	s.mux.HandleFunc("POST /v1/admin/gdrive/test", s.handleAdminGDriveTest)
+	s.mux.HandleFunc("POST /v1/admin/gdrive/mount", s.handleAdminGDriveMount)
+	s.mux.HandleFunc("POST /v1/admin/gdrive/unmount", s.handleAdminGDriveUnmount)
 	s.mux.HandleFunc("GET /v1/admin/shared/root", s.handleAdminSharedRoot)
 	s.mux.HandleFunc("PUT /v1/admin/shared/root", s.handleAdminSetSharedRoot)
 	s.mux.HandleFunc("GET /v1/admin/shared/root/directories", s.handleAdminRootDirectories)
@@ -1178,6 +1187,74 @@ func (s *Server) handleSharedFiles(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"files": files})
 }
 
+func (s *Server) handleAdminGDrive(w http.ResponseWriter, r *http.Request) {
+	if _, ok := s.requireAdmin(w, r); !ok {
+		return
+	}
+	if s.gdrive == nil {
+		writeJSON(w, http.StatusOK, map[string]any{"rcloneInstalled": false, "error": "not configured"})
+		return
+	}
+	writeJSON(w, http.StatusOK, s.gdrive.Status(r.Context()))
+}
+
+func (s *Server) handleAdminGDriveConfig(w http.ResponseWriter, r *http.Request) {
+	if _, ok := s.requireAdmin(w, r); !ok || s.gdrive == nil {
+		return
+	}
+	var request struct {
+		Remote    string `json:"remote"`
+		MountPath string `json:"mountPath"`
+	}
+	if err := decodeJSON(r, &request); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid_json",
+			s.svc.Translate(localeOf(r), "error.invalid_json.message", nil), "")
+		return
+	}
+	status, err := s.gdrive.Configure(request.Remote, request.MountPath)
+	if err != nil {
+		s.writeError(w, r, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, status)
+}
+
+func (s *Server) handleAdminGDriveTest(w http.ResponseWriter, r *http.Request) {
+	if _, ok := s.requireAdmin(w, r); !ok || s.gdrive == nil {
+		return
+	}
+	status, err := s.gdrive.TestRemote(r.Context())
+	if err != nil {
+		s.writeError(w, r, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, status)
+}
+
+func (s *Server) handleAdminGDriveMount(w http.ResponseWriter, r *http.Request) {
+	if _, ok := s.requireAdmin(w, r); !ok || s.gdrive == nil {
+		return
+	}
+	status, err := s.gdrive.Mount(r.Context())
+	if err != nil {
+		s.writeError(w, r, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, status)
+}
+
+func (s *Server) handleAdminGDriveUnmount(w http.ResponseWriter, r *http.Request) {
+	if _, ok := s.requireAdmin(w, r); !ok || s.gdrive == nil {
+		return
+	}
+	status, err := s.gdrive.Unmount(r.Context())
+	if err != nil {
+		s.writeError(w, r, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, status)
+}
+
 func (s *Server) handleAdminSharedRoot(w http.ResponseWriter, r *http.Request) {
 	if _, ok := s.requireAdmin(w, r); !ok {
 		return
@@ -1957,6 +2034,18 @@ func (s *Server) writeError(w http.ResponseWriter, r *http.Request, err error) {
 	case errors.Is(err, notebook.ErrImport):
 		writeError(w, http.StatusForbidden, "notebook_import_failed",
 			s.svc.Translate(locale, "error.notebook_import_failed.message", nil), "")
+	case errors.Is(err, gdrive.ErrRcloneMissing):
+		writeError(w, http.StatusConflict, "gdrive_rclone_missing",
+			s.svc.Translate(locale, "error.gdrive_rclone_missing.message", nil), "")
+	case errors.Is(err, gdrive.ErrRemoteMissing):
+		writeError(w, http.StatusConflict, "gdrive_remote_missing",
+			s.svc.Translate(locale, "error.gdrive_remote_missing.message", nil), "")
+	case errors.Is(err, gdrive.ErrInvalidInput):
+		writeError(w, http.StatusBadRequest, "gdrive_invalid",
+			s.svc.Translate(locale, "error.gdrive_invalid.message", nil), "")
+	case errors.Is(err, gdrive.ErrMountFailed):
+		writeError(w, http.StatusBadGateway, "gdrive_mount_failed",
+			s.svc.Translate(locale, "error.gdrive_mount_failed.message", nil), "")
 	case errors.Is(err, shared.ErrForbidden):
 		s.forbid(w, r)
 	case errors.Is(err, shared.ErrFolderNotFound):
