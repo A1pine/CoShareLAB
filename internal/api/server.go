@@ -154,6 +154,10 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("POST /v1/admin/colab/accounts/{id}/probe", s.handleAdminColabProbe)
 	s.mux.HandleFunc("DELETE /v1/admin/colab/accounts/{id}", s.handleAdminColabDisconnect)
 	s.mux.HandleFunc("PUT /v1/admin/colab/accounts/{id}/proxy", s.handleAdminColabAssignProxy)
+	s.mux.HandleFunc("GET /v1/admin/shared/root", s.handleAdminSharedRoot)
+	s.mux.HandleFunc("PUT /v1/admin/shared/root", s.handleAdminSetSharedRoot)
+	s.mux.HandleFunc("GET /v1/admin/shared/root/directories", s.handleAdminRootDirectories)
+	s.mux.HandleFunc("POST /v1/admin/shared/allocations", s.handleAdminAllocateShared)
 	s.mux.HandleFunc("GET /v1/admin/shared/folders", s.handleAdminSharedFolders)
 	s.mux.HandleFunc("POST /v1/admin/shared/folders", s.handleAdminCreateSharedFolder)
 	s.mux.HandleFunc("DELETE /v1/admin/shared/folders/{id}", s.handleAdminDeleteSharedFolder)
@@ -1172,6 +1176,79 @@ func (s *Server) handleSharedFiles(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"files": files})
+}
+
+func (s *Server) handleAdminSharedRoot(w http.ResponseWriter, r *http.Request) {
+	if _, ok := s.requireAdmin(w, r); !ok {
+		return
+	}
+	if s.shared == nil {
+		writeJSON(w, http.StatusOK, map[string]any{"configured": false})
+		return
+	}
+	root, configured := s.shared.Root()
+	writeJSON(w, http.StatusOK, map[string]any{
+		"configured": configured, "root": root, "directories": s.shared.RootDirectories(),
+	})
+}
+
+func (s *Server) handleAdminSetSharedRoot(w http.ResponseWriter, r *http.Request) {
+	if _, ok := s.requireAdmin(w, r); !ok || s.shared == nil {
+		return
+	}
+	var request struct {
+		Path     string          `json:"path"`
+		Provider shared.Provider `json:"provider"`
+	}
+	if err := decodeJSON(r, &request); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid_json",
+			s.svc.Translate(localeOf(r), "error.invalid_json.message", nil), "")
+		return
+	}
+	root, err := s.shared.SetRoot(request.Path, request.Provider)
+	if err != nil {
+		s.writeError(w, r, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, root)
+}
+
+func (s *Server) handleAdminRootDirectories(w http.ResponseWriter, r *http.Request) {
+	if _, ok := s.requireAdmin(w, r); !ok || s.shared == nil {
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"directories": s.shared.RootDirectories()})
+}
+
+func (s *Server) handleAdminAllocateShared(w http.ResponseWriter, r *http.Request) {
+	if _, ok := s.requireAdmin(w, r); !ok || s.shared == nil {
+		return
+	}
+	var request struct {
+		Username  string `json:"username"`
+		Directory string `json:"directory"`
+	}
+	if err := decodeJSON(r, &request); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid_json",
+			s.svc.Translate(localeOf(r), "error.invalid_json.message", nil), "")
+		return
+	}
+	if s.auth == nil {
+		writeError(w, http.StatusInternalServerError, "internal", "authentication is not configured", "")
+		return
+	}
+	user, ok := s.auth.UserByUsername(request.Username)
+	if !ok {
+		writeError(w, http.StatusNotFound, "not_found",
+			s.svc.Translate(localeOf(r), "error.not_found.message", nil), "")
+		return
+	}
+	folder, err := s.shared.Allocate(user.Username, request.Directory)
+	if err != nil {
+		s.writeError(w, r, err)
+		return
+	}
+	writeJSON(w, http.StatusCreated, folder)
 }
 
 func (s *Server) handleAdminSharedFolders(w http.ResponseWriter, r *http.Request) {

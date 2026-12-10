@@ -1301,3 +1301,59 @@ func TestNotebookAPIAndSharedImportPermissions(t *testing.T) {
 		t.Fatalf("stop notebook = %d", code)
 	}
 }
+
+func TestAdminSharedRootAndUserAllocation(t *testing.T) {
+	server := newServer(t)
+	admin := env.tokens["admin"]
+	lin := env.tokens["lin"]
+	root := filepath.Join(t.TempDir(), "CoShareLAB")
+
+	if code, _ := doJSON(t, http.MethodPut, server.URL+"/v1/admin/shared/root", lin,
+		map[string]any{"path": root, "provider": "gdrive"}, nil); code != 403 {
+		t.Fatalf("member set root = %d", code)
+	}
+	code, raw := doJSON(t, http.MethodPut, server.URL+"/v1/admin/shared/root", admin,
+		map[string]any{"path": root, "provider": "gdrive"}, nil)
+	if code != 200 {
+		t.Fatalf("set root = %d %s", code, raw)
+	}
+	var rootState struct {
+		Configured  bool        `json:"configured"`
+		Root        shared.Root `json:"root"`
+		Directories []string    `json:"directories"`
+	}
+	if code := getJSONAs(t, server.URL+"/v1/admin/shared/root", admin, &rootState); code != 200 ||
+		!rootState.Configured || rootState.Root.Provider != shared.ProviderGDrive {
+		t.Fatalf("root state = %+v", rootState)
+	}
+
+	code, raw = postJSONAs(t, server.URL+"/v1/admin/shared/allocations", admin,
+		map[string]any{"username": "lin", "directory": "lin"})
+	if code != 201 {
+		t.Fatalf("allocate = %d %s", code, raw)
+	}
+	var folder shared.Folder
+	_ = json.Unmarshal(raw, &folder)
+	if folder.ACL["lin"] != shared.PermissionWrite {
+		t.Fatalf("acl = %+v", folder.ACL)
+	}
+	var folders struct {
+		Folders []shared.Folder `json:"folders"`
+	}
+	if code := getJSONAs(t, server.URL+"/v1/shared/folders", lin, &folders); code != 200 ||
+		len(folders.Folders) != 1 || folders.Folders[0].ID != folder.ID {
+		t.Fatalf("lin folders = %d %+v", code, folders)
+	}
+	if code := getJSONAs(t, server.URL+"/v1/admin/shared/root/directories", admin, &rootState); code != 200 ||
+		len(rootState.Directories) != 1 || rootState.Directories[0] != "lin" {
+		t.Fatalf("directories = %+v", rootState.Directories)
+	}
+	if code, _ := postJSONAs(t, server.URL+"/v1/admin/shared/allocations", admin,
+		map[string]any{"username": "missing"}); code != 404 {
+		t.Fatalf("missing user = %d", code)
+	}
+	if code, _ := postJSONAs(t, server.URL+"/v1/admin/shared/allocations", admin,
+		map[string]any{"username": "lin", "directory": "../escape"}); code != 400 {
+		t.Fatalf("traversal allocation = %d", code)
+	}
+}
