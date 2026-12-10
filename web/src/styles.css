@@ -3318,3 +3318,14 @@ p {
     position: static;
   }
 }
+
+.shared-root {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin-bottom: 14px;
+  padding: 10px 12px;
+  border-left: 3px solid var(--copper);
+  background: var(--copper-soft);
+  border-radius: 0 8px 8px 0;
+}

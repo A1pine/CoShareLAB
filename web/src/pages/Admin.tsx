@@ -1299,6 +1299,10 @@ function ProxyPanel() {
 function SharedFoldersPanel() {
   const { t, lang } = useI18n();
   const state = usePolling(api.adminSharedFolders, [lang], 10000);
+  const rootState = usePolling(api.adminSharedRoot, [lang], 10000);
+  const [rootDraft, setRootDraft] = useState({ path: "", provider: "gdrive" as "local" | "gdrive" });
+  const [alloc, setAlloc] = useState({ username: "", directory: "" });
+  const [notice, setNotice] = useState<string | null>(null);
   const [draft, setDraft] = useState({ name: "", path: "", provider: "gdrive" as "local" | "gdrive" });
   const [acl, setAcl] = useState<Record<string, { username: string; permission: "read" | "write" }>>({});
   const [busy, setBusy] = useState<string | null>(null);
@@ -1315,6 +1319,26 @@ function SharedFoldersPanel() {
     } finally {
       setBusy(null);
     }
+  };
+
+  const saveRoot = async (event: FormEvent) => {
+    event.preventDefault();
+    await run("root", async () => {
+      await api.adminSetSharedRoot(rootDraft);
+      setNotice(null);
+      rootState.reload();
+    });
+  };
+
+  const allocate = async (event: FormEvent) => {
+    event.preventDefault();
+    await run("allocate", async () => {
+      await api.adminAllocateShared(alloc);
+      setAlloc({ username: "", directory: "" });
+      setNotice(t("admin.shared.allocated"));
+      rootState.reload();
+      state.reload();
+    });
   };
 
   const create = async (event: FormEvent) => {
@@ -1354,6 +1378,69 @@ function SharedFoldersPanel() {
 
   return (
     <div className="admin-stack">
+      <Panel
+        title={t("admin.shared.rootTitle")}
+        subtitle={t("admin.shared.rootHint")}
+        action={rootState.data?.configured ? <Chip tone="live" dot>{t("admin.shared.rootConfigured")}</Chip> : <Chip tone="warm">{t("admin.shared.rootUnset")}</Chip>}
+      >
+        {rootState.data?.configured && rootState.data.root ? (
+          <div className="shared-root">
+            <p className="mono">{rootState.data.root.path}</p>
+            <div className="member-list">
+              <Chip tone={rootState.data.root.provider === "gdrive" ? "copper" : "quiet"}>
+                {t(`admin.shared.${rootState.data.root.provider}`)}
+              </Chip>
+              {(rootState.data.directories ?? []).map((directory) => (
+                <span key={directory} className="member mono">{directory}</span>
+              ))}
+            </div>
+          </div>
+        ) : (
+          <p className="panel__aside">{t("admin.shared.rootUnset")}</p>
+        )}
+        <form className="proxy-form" onSubmit={saveRoot}>
+          <label className="field">
+            <span className="field__label">{t("admin.shared.rootPath")}</span>
+            <input className="input mono" value={rootDraft.path} required
+              placeholder="~/Google Drive/My Drive/CoShareLAB"
+              onChange={(event) => setRootDraft({ ...rootDraft, path: event.target.value })} />
+          </label>
+          <label className="field">
+            <span className="field__label">{t("admin.shared.rootProvider")}</span>
+            <select className="select" value={rootDraft.provider}
+              onChange={(event) => setRootDraft({ ...rootDraft, provider: event.target.value as "local" | "gdrive" })}>
+              <option value="gdrive">{t("admin.shared.gdrive")}</option>
+              <option value="local">{t("admin.shared.local")}</option>
+            </select>
+          </label>
+          <Button type="submit" variant="primary" loading={busy === "root"}>
+            {t("admin.shared.rootSave")}
+          </Button>
+        </form>
+      </Panel>
+
+      {rootState.data?.configured && (
+        <Panel title={t("admin.shared.allocateTitle")} subtitle={t("admin.shared.allocateHint")}>
+          <form className="user-create" onSubmit={allocate}>
+            <label className="field">
+              <span className="field__label">{t("admin.shared.allocateUser")}</span>
+              <input className="input" value={alloc.username} required
+                onChange={(event) => setAlloc({ ...alloc, username: event.target.value })} />
+            </label>
+            <label className="field">
+              <span className="field__label">{t("admin.shared.allocateDir")}</span>
+              <input className="input" value={alloc.directory}
+                placeholder={t("admin.shared.allocateDirPlaceholder")}
+                onChange={(event) => setAlloc({ ...alloc, directory: event.target.value })} />
+            </label>
+            <Button type="submit" variant="primary" loading={busy === "allocate"}>
+              {t("admin.shared.allocateAction")}
+            </Button>
+          </form>
+          {notice && <p className="notebook-notice" role="status">{notice}</p>}
+        </Panel>
+      )}
+
       <Panel title={t("admin.shared.add")} subtitle={t("admin.shared.subtitle")}>
         <form className="user-create" onSubmit={create}>
           <label className="field">

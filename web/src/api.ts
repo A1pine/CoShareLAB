@@ -450,6 +450,16 @@ export interface SharedFolder {
   createdAt: string;
 }
 
+export interface SharedRoot {
+  configured: boolean;
+  root?: {
+    path: string;
+    provider: "local" | "gdrive";
+    setAt: string;
+  };
+  directories?: string[];
+}
+
 export interface SharedFile {
   name: string;
   size: number;
@@ -831,6 +841,21 @@ export const api = {
   },
   sharedFiles(folderId: string) {
     return request<{ files: SharedFile[] }>(`/v1/shared/folders/${encodeURIComponent(folderId)}/files`);
+  },
+  adminSharedRoot() {
+    return request<SharedRoot>("/v1/admin/shared/root");
+  },
+  adminSetSharedRoot(payload: { path: string; provider: "local" | "gdrive" }) {
+    return request<{ path: string; provider: "local" | "gdrive"; setAt: string }>(
+      "/v1/admin/shared/root",
+      { method: "PUT", body: JSON.stringify(payload) },
+    );
+  },
+  adminAllocateShared(payload: { username: string; directory: string }) {
+    return request<SharedFolder>("/v1/admin/shared/allocations", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    });
   },
   adminSharedFolders() {
     return request<{ folders: SharedFolder[] }>("/v1/admin/shared/folders");
