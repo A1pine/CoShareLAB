@@ -1300,6 +1300,10 @@ function SharedFoldersPanel() {
   const { t, lang } = useI18n();
   const state = usePolling(api.adminSharedFolders, [lang], 10000);
   const rootState = usePolling(api.adminSharedRoot, [lang], 10000);
+  const gdState = usePolling(api.adminGDrive, [lang], 15000);
+  const [gdRemote, setGdRemote] = useState<string | null>(null);
+  const [gdPath, setGdPath] = useState<string | null>(null);
+  const [gdNotice, setGdNotice] = useState<string | null>(null);
   const [rootDraft, setRootDraft] = useState({ path: "", provider: "gdrive" as "local" | "gdrive" });
   const [alloc, setAlloc] = useState({ username: "", directory: "" });
   const [notice, setNotice] = useState<string | null>(null);
@@ -1320,6 +1324,48 @@ function SharedFoldersPanel() {
       setBusy(null);
     }
   };
+
+  const saveConfig = async (event: FormEvent) => {
+    event.preventDefault();
+    await run("gd-config", async () => {
+      await api.adminConfigureGDrive({
+        remote: gdRemote ?? gdState.data?.remote ?? "gdrive",
+        mountPath: gdPath ?? gdState.data?.mountPath ?? "~/Google Drive/CoShareLAB",
+      });
+      setGdRemote(null);
+      setGdPath(null);
+      gdState.reload();
+    });
+  };
+
+  const gdTest = () =>
+    run("gd-test", async () => {
+      await api.adminTestGDrive();
+      setGdNotice(t("admin.gdrive.testOk"));
+      gdState.reload();
+    });
+
+  const gdMount = () =>
+    run("gd-mount", async () => {
+      await api.adminMountGDrive();
+      setGdNotice(t("admin.gdrive.mountedOk"));
+      gdState.reload();
+    });
+
+  const gdUnmount = () =>
+    run("gd-unmount", async () => {
+      await api.adminUnmountGDrive();
+      setGdNotice(null);
+      gdState.reload();
+    });
+
+  const useAsRoot = () =>
+    run("gd-root", async () => {
+      if (!gdState.data) return;
+      await api.adminSetSharedRoot({ path: gdState.data.mountPath, provider: "gdrive" });
+      setGdNotice(t("admin.gdrive.rootOk"));
+      rootState.reload();
+    });
 
   const saveRoot = async (event: FormEvent) => {
     event.preventDefault();
@@ -1378,6 +1424,76 @@ function SharedFoldersPanel() {
 
   return (
     <div className="admin-stack">
+      <Panel
+        title={t("admin.gdrive.title")}
+        subtitle={t("admin.gdrive.hint")}
+        action={gdState.data && (
+          <div className="row-actions">
+            <Chip tone={gdState.data.rcloneInstalled ? "live" : "bad"} dot>
+              {gdState.data.rcloneInstalled ? t("admin.gdrive.installed") : t("admin.gdrive.missing")}
+            </Chip>
+            <Chip tone={gdState.data.remoteConfigured ? "live" : "warm"}>
+              {gdState.data.remoteConfigured ? t("admin.gdrive.remoteReady") : t("admin.gdrive.remoteMissing")}
+            </Chip>
+            <Chip tone={gdState.data.mounted ? "live" : "quiet"}>
+              {gdState.data.mounted ? t("admin.gdrive.mounted") : t("admin.gdrive.unmounted")}
+            </Chip>
+          </div>
+        )}
+      >
+        {gdState.data && (
+          <>
+            {gdState.data.version && <p className="panel__aside mono">{gdState.data.version}</p>}
+            {!gdState.data.rcloneInstalled && (
+              <p className="panel__aside">{t("admin.gdrive.installHint")}: <code>{gdState.data.installHint}</code></p>
+            )}
+            {gdState.data.rcloneInstalled && !gdState.data.remoteConfigured && (
+              <p className="panel__aside">{t("admin.gdrive.remoteHint")}: <code>{gdState.data.remoteHint}</code></p>
+            )}
+            <p className="panel__aside">{t("admin.gdrive.fuseHint")}: {gdState.data.fuseHint}</p>
+
+            <form className="proxy-form" onSubmit={saveConfig}>
+              <label className="field">
+                <span className="field__label">{t("admin.gdrive.remote")}</span>
+                <input className="input mono" value={gdRemote ?? gdState.data.remote}
+                  onChange={(event) => setGdRemote(event.target.value)} />
+              </label>
+              <label className="field">
+                <span className="field__label">{t("admin.gdrive.mountPath")}</span>
+                <input className="input mono" value={gdPath ?? gdState.data.mountPath}
+                  onChange={(event) => setGdPath(event.target.value)} />
+              </label>
+              <Button type="submit" loading={busy === "gd-config"}>
+                {t("admin.gdrive.save")}
+              </Button>
+            </form>
+
+            <div className="row-actions">
+              <Button size="sm" onClick={gdTest} loading={busy === "gd-test"}
+                disabled={!gdState.data.rcloneInstalled || !gdState.data.remoteConfigured}>
+                {t("admin.gdrive.test")}
+              </Button>
+              {gdState.data.mounted ? (
+                <Button size="sm" variant="danger" onClick={gdUnmount} loading={busy === "gd-unmount"}>
+                  {t("admin.gdrive.unmount")}
+                </Button>
+              ) : (
+                <Button size="sm" variant="primary" onClick={gdMount} loading={busy === "gd-mount"}
+                  disabled={!gdState.data.rcloneInstalled || !gdState.data.remoteConfigured}>
+                  {t("admin.gdrive.mount")}
+                </Button>
+              )}
+              {gdState.data.mounted && (
+                <Button size="sm" onClick={useAsRoot} loading={busy === "gd-root"}>
+                  {t("admin.gdrive.setRoot")}
+                </Button>
+              )}
+            </div>
+            {gdNotice && <p className="notebook-notice" role="status">{gdNotice}</p>}
+          </>
+        )}
+      </Panel>
+
       <Panel
         title={t("admin.shared.rootTitle")}
         subtitle={t("admin.shared.rootHint")}

@@ -450,6 +450,21 @@ export interface SharedFolder {
   createdAt: string;
 }
 
+export interface GDriveStatus {
+  rcloneInstalled: boolean;
+  version?: string;
+  remotes: string[];
+  remote: string;
+  mountPath: string;
+  remoteConfigured: boolean;
+  mounted: boolean;
+  error?: string;
+  checkedAt: string;
+  installHint: string;
+  remoteHint: string;
+  fuseHint: string;
+}
+
 export interface SharedRoot {
   configured: boolean;
   root?: {
@@ -841,6 +856,24 @@ export const api = {
   },
   sharedFiles(folderId: string) {
     return request<{ files: SharedFile[] }>(`/v1/shared/folders/${encodeURIComponent(folderId)}/files`);
+  },
+  adminGDrive() {
+    return request<GDriveStatus>("/v1/admin/gdrive");
+  },
+  adminConfigureGDrive(payload: { remote: string; mountPath: string }) {
+    return request<GDriveStatus>("/v1/admin/gdrive/config", {
+      method: "PUT",
+      body: JSON.stringify(payload),
+    });
+  },
+  adminTestGDrive() {
+    return request<GDriveStatus>("/v1/admin/gdrive/test", { method: "POST" });
+  },
+  adminMountGDrive() {
+    return request<GDriveStatus>("/v1/admin/gdrive/mount", { method: "POST" });
+  },
+  adminUnmountGDrive() {
+    return request<GDriveStatus>("/v1/admin/gdrive/unmount", { method: "POST" });
   },
   adminSharedRoot() {
     return request<SharedRoot>("/v1/admin/shared/root");
