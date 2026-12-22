@@ -127,6 +127,11 @@ type QuoteRequest struct {
 	Execution  domain.Execution      `json:"execution"`
 	Budget     domain.BudgetPolicy   `json:"budget"`
 	Scheduling domain.SchedulePolicy `json:"scheduling"`
+	// Actor and PlatformAdmin are filled by the transport from the authenticated
+	// session. They are never decoded from the request body, so a caller cannot
+	// claim project-owner privileges for privileged QOS tiers.
+	Actor         string `json:"-"`
+	PlatformAdmin bool   `json:"-"`
 }
 
 // SubmitRequest is a quote plus identity and display metadata.
@@ -227,6 +232,10 @@ func (s *Service) prepare(req QuoteRequest) (prepared, error) {
 	if !s.catalog.ValidQOS(scheduling.QOS) {
 		return prep, &ValidationError{Code: "qos_unknown", Field: "scheduling.qos"}
 	}
+	if scheduling.QOS == domain.QOSUrgent &&
+		!req.PlatformAdmin && (req.Actor == "" || project.OwnerID != req.Actor) {
+		return prep, &ValidationError{Code: "qos_approval_required", Field: "scheduling.qos"}
+	}
 	profile := s.catalog.QOSProfile(scheduling.QOS)
 
 	resource := req.Resource
@@ -280,6 +289,10 @@ func (s *Service) prepare(req QuoteRequest) (prepared, error) {
 	if budget.MaxCredits <= 0 {
 		return prep, &ValidationError{Code: "budget_required", Field: "budget.maxCredits"}
 	}
+	// MaxCredits is a hard budget cap. The legacy autoStopAtLimit flag must not
+	// be able to disable the fuse: the hold is capped at MaxCredits, so a job
+	// that kept running past the cap would consume GPU time for free.
+	budget.AutoStopAtLimit = true
 	if budget.WarningThreshold == 0 {
 		budget.WarningThreshold = 0.8
 	}
@@ -383,6 +396,9 @@ func (s *Service) Submit(req SubmitRequest, locales ...i18n.Locale) (*JobView, e
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	locale := s.locale(locales)
+	if req.Actor == "" {
+		req.Actor = strings.TrimSpace(req.SubmittedBy)
+	}
 
 	prep, err := s.prepare(req.QuoteRequest)
 	if err != nil {

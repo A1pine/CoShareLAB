@@ -25,6 +25,7 @@ export function Notebooks({ projectId }: { projectId: string }) {
   const [openFolder, setOpenFolder] = useState<string | null>(null);
   const [folderFiles, setFolderFiles] = useState<SharedFile[]>([]);
   const fileInput = useRef<HTMLInputElement>(null);
+  const folderRequest = useRef(0);
 
   const notebooks = state.data?.notebooks ?? [];
   const selected: Notebook | undefined = notebooks.find((notebook) => notebook.id === selectedId);
@@ -138,14 +139,18 @@ export function Notebooks({ projectId }: { projectId: string }) {
 
   const showFolder = async (folder: SharedFolder) => {
     if (openFolder === folder.id) {
+      folderRequest.current += 1;
       setOpenFolder(null);
       return;
     }
+    const request = ++folderRequest.current;
     setOpenFolder(folder.id);
     try {
       const response = await api.sharedFiles(folder.id);
+      if (folderRequest.current !== request) return;
       setFolderFiles(response.files);
     } catch (cause) {
+      if (folderRequest.current !== request) return;
       setError(cause instanceof ApiError ? cause.message : String(cause));
     }
   };

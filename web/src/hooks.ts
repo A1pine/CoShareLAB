@@ -22,10 +22,21 @@ export function usePolling<T>(
   const [nonce, setNonce] = useState(0);
   const loaderRef = useRef(loader);
   loaderRef.current = loader;
+  const loadKey = JSON.stringify(deps);
+  const loadKeyRef = useRef(loadKey);
 
   const reload = useCallback(() => setNonce((value) => value + 1), []);
 
   useEffect(() => {
+    // A changed project/job context must not keep showing the previous
+    // context's data (or let actions fire against its still-selected object).
+    if (loadKeyRef.current !== loadKey) {
+      loadKeyRef.current = loadKey;
+      setData(null);
+      setError(null);
+      setUpdatedAt(null);
+      setLoading(true);
+    }
     let alive = true;
     let inFlight = false;
 

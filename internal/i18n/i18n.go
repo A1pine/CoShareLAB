@@ -337,6 +337,7 @@ func Default() *Bundle {
 		{"project_forbidden", "只能修改自己的项目", "You can only modify your own projects"},
 		{"project_busy", "项目仍有排队或运行中的任务，无法删除", "The project still has queued or running jobs"},
 		{"notebook_not_running", "Notebook 内核未运行，请先启动", "The notebook kernel is not running; start it first"},
+		{"notebook_running", "Notebook 内核正在运行，不能修改 GPU、运行时长或积分上限", "The notebook kernel is running; GPU, runtime and credit limits are locked"},
 		{"notebook_kernel_failed", "Notebook 内核操作失败", "The notebook kernel operation failed"},
 		{"notebook_import_failed", "无法从共享目录导入该文件", "Unable to import that file from the shared folder"},
 		{"shared_path_invalid", "共享目录或文件路径无效", "Invalid shared folder or file path"},
@@ -363,6 +364,9 @@ func Default() *Bundle {
 		{"proxy_not_found", "代理不存在", "Proxy not found"},
 		{"proxy_unavailable", "代理池未启用", "The proxy pool is not available"},
 		{"proxy_in_use", "代理仍被 Colab 账号使用，先解除绑定再删除", "The proxy is still assigned to a Colab account"},
+		{"qos_approval_required", "该服务档位需要项目管理员授权", "This service tier requires project-admin approval"},
+		{"expand_not_allowed", "只有尚未开始执行的排队任务可以扩展 GPU", "Only queued jobs that have not started can expand their GPU candidates"},
+		{"expand_insufficient", "扩展到更贵的 GPU 需要更多可用积分", "Expanding to a costlier GPU requires more available credits"},
 	} {
 		add("error."+entry.code+".message", entry.zh, entry.en)
 	}
@@ -397,6 +401,7 @@ func Default() *Bundle {
 		{"project_forbidden", "复制到你自己的项目，或联系项目所有者", "Fork it into your own project, or ask the owner"},
 		{"project_busy", "等待任务结束或取消任务后再删除", "Wait for jobs to finish or cancel them first"},
 		{"notebook_not_running", "点击启动内核后再运行单元格", "Start the kernel before running cells"},
+		{"notebook_running", "停止内核后再修改 GPU、运行时长或积分上限", "Stop the kernel before changing the GPU, runtime or credit limit"},
 		{"notebook_kernel_failed", "查看单元格输出后重试，或停止内核重新启动", "Inspect the cell output and retry, or restart the kernel"},
 		{"notebook_import_failed", "确认该共享目录已授权给你，且文件在目录根下", "Check that the shared folder grants you access and the file is at its root"},
 		{"shared_path_invalid", "使用后端主机上真实存在的目录和根目录文件名", "Use an existing directory on the backend host and a file name at its root"},
@@ -418,6 +423,9 @@ func Default() *Bundle {
 		{"proxy_invalid", "示例：socks5://user:***@host:1080", "Example: socks5://user:***@host:1080"},
 		{"proxy_in_use", "在 Colab 鉴权页把账号代理改为空或切换其他代理", "Clear or change the account proxy on the Colab auth page"},
 		{"colab_busy", "等待会话释放后再断开", "Wait for the session to be released"},
+		{"qos_approval_required", "改用其他服务档位，或联系项目所有者", "Use another service tier or contact the project owner"},
+		{"expand_not_allowed", "取消后以新的 GPU 配置重新提交，或等待任务结束", "Cancel and resubmit with the new GPU policy, or wait for the job to finish"},
+		{"expand_insufficient", "降低 GPU 档位或预算，或等待其他任务释放积分", "Lower the GPU tier or budget, or wait for other jobs to release credits"},
 	} {
 		add("error."+entry.code+".action", entry.zh, entry.en)
 	}

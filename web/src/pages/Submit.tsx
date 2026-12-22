@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useReducer, useState, type ReactNode } from "react";
 import { ApiError, api, type Quote } from "../api";
+import { useAuth } from "../auth";
 import { Button, Chip, EmptyState, ErrorState, LoadingState, PageHeader, Panel } from "../components";
 import { formatCredits, formatMinutes, formatPercent } from "../format";
 import { usePolling } from "../hooks";
@@ -17,6 +18,7 @@ const QOS = ["interactive", "standard", "batch", "opportunistic"];
 
 export function Submit({ projectId, navigate }: { projectId: string; navigate: (to: string) => void }) {
   const { t, lang } = useI18n();
+  const { user } = useAuth();
   const templatesState = usePolling(api.templates, [lang], 30000);
   const gpusState = usePolling(api.gpus, [lang], 8000);
   const [draft, dispatch] = useReducer(draftReducer, emptyDraft);
@@ -47,14 +49,15 @@ export function Submit({ projectId, navigate }: { projectId: string; navigate: (
   }, [templates, search]);
 
   const payload = useMemo(
-    () => buildPayload(draft, projectId, selectedTemplate),
-    [draft, projectId, selectedTemplate],
+    () => buildPayload(draft, projectId, selectedTemplate, user?.username ?? ""),
+    [draft, projectId, selectedTemplate, user?.username],
   );
   const signature = JSON.stringify(payload);
 
   useEffect(() => {
     if (step !== 2 || !selectedTemplate) return;
     let alive = true;
+    setQuote(null);
     setQuoting(true);
     setQuoteError(null);
     const timer = window.setTimeout(async () => {

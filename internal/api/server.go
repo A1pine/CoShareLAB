@@ -74,10 +74,10 @@ func New(cfg Config) *Server {
 	if logger == nil {
 		logger = slog.New(slog.NewTextHandler(io.Discard, nil))
 	}
-	origin := cfg.AllowedOrigin
-	if origin == "" {
-		origin = "*"
-	}
+	// Same-origin only unless the operator explicitly enables another origin.
+	// Bearer tokens are not cookies, but a wildcard CORS policy still makes the
+	// API easy to probe from any website a signed-in user visits.
+	origin := strings.TrimSpace(cfg.AllowedOrigin)
 	s := &Server{svc: cfg.Service, auth: cfg.Auth, colab: cfg.Colab, cli: cfg.CLI,
 		smoke: cfg.SmokeScript, proxy: cfg.Proxy, books: cfg.Notebooks, shared: cfg.Shared,
 		gdrive: cfg.GDrive, mux: http.NewServeMux(), static: cfg.StaticDir, origin: origin,
@@ -91,7 +91,7 @@ func New(cfg Config) *Server {
 
 // Handler returns the middleware-wrapped handler.
 func (s *Server) Handler() http.Handler {
-	return s.withCORS(s.withRecovery(s.withAuth(s.mux)))
+	return s.withSecurityHeaders(s.withCORS(s.withRecovery(s.withAuth(s.mux))))
 }
 
 func (s *Server) routes() {
@@ -194,7 +194,9 @@ func (s *Server) withAuth(next http.Handler) http.Handler {
 			next.ServeHTTP(w, r)
 			return
 		}
-		token := tokenFromRequest(r, r.URL.Path == "/v1/events/stream")
+		// Tokens travel only in the Authorization header. Query-string tokens
+		// end up in proxy logs, browser history and Referer headers.
+		token := tokenFromRequest(r, false)
 		if token == "" || s.auth == nil {
 			unauthorized(w, r, s)
 			return
@@ -380,7 +382,18 @@ func (s *Server) resolveProjectID(r *http.Request, user auth.User) (string, bool
 			return project.ID, true
 		}
 	}
-	return "", true
+	// Never hand the application layer an empty project ID when the caller has
+	// no accessible project: empty means "all projects" for some projections.
+	return "", false
+}
+
+func (s *Server) projectByID(id string) (*domain.Project, bool) {
+	for _, project := range s.svc.Projects() {
+		if project.ID == id {
+			return project, true
+		}
+	}
+	return nil, false
 }
 
 func (s *Server) forbid(w http.ResponseWriter, r *http.Request) {
@@ -418,6 +431,11 @@ func (s *Server) handleOverview(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		s.writeError(w, r, err)
 		return
+	}
+	if user.Role != auth.RoleAdmin {
+		// Platform-wide wallet and provider-account information is admin-only.
+		overview.Wallets = nil
+		overview.Inventory.Accounts = nil
 	}
 	writeJSON(w, http.StatusOK, overview)
 }
@@ -598,6 +616,8 @@ func (s *Server) handleQuote(w http.ResponseWriter, r *http.Request) {
 		s.forbid(w, r)
 		return
 	}
+	req.Actor = user.Username
+	req.PlatformAdmin = user.Role == auth.RoleAdmin
 	quote, err := s.svc.Quote(req, localeOf(r))
 	if err != nil {
 		s.writeError(w, r, err)
@@ -619,6 +639,8 @@ func (s *Server) handleSubmit(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	req.SubmittedBy = user.Username
+	req.Actor = user.Username
+	req.PlatformAdmin = user.Role == auth.RoleAdmin
 	view, err := s.svc.Submit(req, localeOf(r))
 	if err != nil {
 		s.writeError(w, r, err)
@@ -1056,6 +1078,21 @@ func (s *Server) handleUpdateNotebook(w http.ResponseWriter, r *http.Request) {
 			s.svc.Translate(localeOf(r), "error.invalid_json.message", nil), "")
 		return
 	}
+	if request.GPU != "" {
+		project, ok := s.projectByID(book.ProjectID)
+		if !ok {
+			s.forbid(w, r)
+			return
+		}
+		gpu := domain.GPUModel(strings.ToUpper(strings.TrimSpace(request.GPU)))
+		if !project.AllowsGPU(gpu) {
+			locale := localeOf(r)
+			writeErrorWithField(w, http.StatusBadRequest, "gpu_invalid",
+				s.svc.Translate(locale, "error.gpu_invalid.message", nil),
+				s.svc.Translate(locale, "error.gpu_invalid.action", nil), "gpu")
+			return
+		}
+	}
 	updated, err := s.books.Update(book.ID, request.Name, request.Cells, request.GPU,
 		request.MaxRuntimeMinutes, request.MaxCredits)
 	if err != nil {
@@ -1082,6 +1119,18 @@ func (s *Server) handleStartNotebook(w http.ResponseWriter, r *http.Request) {
 	user, _ := currentUser(r)
 	book, ok := s.notebookForUser(w, r, user)
 	if !ok {
+		return
+	}
+	project, ok := s.projectByID(book.ProjectID)
+	if !ok {
+		s.forbid(w, r)
+		return
+	}
+	if !project.AllowsGPU(domain.GPUModel(book.GPU)) {
+		locale := localeOf(r)
+		writeErrorWithField(w, http.StatusBadRequest, "gpu_invalid",
+			s.svc.Translate(locale, "error.gpu_invalid.message", nil),
+			s.svc.Translate(locale, "error.gpu_invalid.action", nil), "gpu")
 		return
 	}
 	started, err := s.books.Start(r.Context(), book.ID)
@@ -1170,7 +1219,26 @@ func (s *Server) handleSharedFolders(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusOK, map[string]any{"folders": []any{}})
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"folders": s.shared.ListForUser(user.Username)})
+	folders := s.shared.ListForUser(user.Username)
+	views := make([]sharedFolderView, 0, len(folders))
+	for _, folder := range folders {
+		views = append(views, sharedFolderView{
+			ID: folder.ID, Name: folder.Name, Provider: folder.Provider,
+			OwnerID: folder.OwnerID, ACL: folder.ACL, CreatedAt: folder.CreatedAt,
+		})
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"folders": views})
+}
+
+// sharedFolderView is the member-facing projection of a shared folder. The
+// backend host path stays visible only through the admin endpoints.
+type sharedFolderView struct {
+	ID        string                       `json:"id"`
+	Name      string                       `json:"name"`
+	Provider  shared.Provider              `json:"provider"`
+	OwnerID   string                       `json:"ownerId"`
+	ACL       map[string]shared.Permission `json:"acl"`
+	CreatedAt time.Time                    `json:"createdAt"`
 }
 
 func (s *Server) handleSharedFiles(w http.ResponseWriter, r *http.Request) {
@@ -1845,8 +1913,7 @@ func (s *Server) handleEventStream(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, "stream_unsupported", "streaming unsupported", "")
 		return
 	}
-	user, _ := currentUser(r)
-	allowed := s.allowedProjects(user)
+	token := tokenFromRequest(r, false)
 	w.Header().Set("Content-Type", "text/event-stream")
 	w.Header().Set("Cache-Control", "no-cache")
 	w.Header().Set("Connection", "keep-alive")
@@ -1857,26 +1924,42 @@ func (s *Server) handleEventStream(w http.ResponseWriter, r *http.Request) {
 	defer cancel()
 
 	seen := make(map[string]bool)
-	write := func(event app.EventView) {
-		if seen[event.ID] {
-			return
+	authenticate := func() (auth.User, bool) {
+		if s.auth == nil {
+			return auth.User{}, false
 		}
-		if event.ProjectID != "" && !allowed[event.ProjectID] {
-			return
+		return s.auth.Authenticate(token)
+	}
+	// Visibility is re-evaluated for every event. A long-lived stream must not
+	// keep delivering project events after a member is removed, a role is
+	// changed or the account/token is revoked.
+	write := func(event app.EventView) bool {
+		if seen[event.ID] {
+			return true
+		}
+		user, ok := authenticate()
+		if !ok {
+			return false
+		}
+		if event.ProjectID != "" && !s.canAccessProject(user, event.ProjectID) {
+			return true
 		}
 		if event.ProjectID == "" && user.Role != auth.RoleAdmin {
-			return
+			return true
 		}
 		seen[event.ID] = true
 		payload, err := json.Marshal(event)
 		if err != nil {
-			return
+			return true
 		}
 		fmt.Fprintf(w, "event: %s\nid: %s\ndata: %s\n\n", event.Type, event.ID, payload)
+		return true
 	}
 
 	for _, event := range s.svc.Events(20, locale) {
-		write(event)
+		if !write(event) {
+			return
+		}
 	}
 	fmt.Fprint(w, ": keepalive\n\n")
 	flusher.Flush()
@@ -1891,9 +1974,14 @@ func (s *Server) handleEventStream(w http.ResponseWriter, r *http.Request) {
 			if !open {
 				return
 			}
-			write(s.svc.LocalizedEvent(event, locale))
+			if !write(s.svc.LocalizedEvent(event, locale)) {
+				return
+			}
 			flusher.Flush()
 		case <-heartbeat.C:
+			if _, ok := authenticate(); !ok {
+				return
+			}
 			fmt.Fprint(w, ": keepalive\n\n")
 			flusher.Flush()
 			if len(seen) > 500 {
@@ -1907,13 +1995,28 @@ func (s *Server) handleEventStream(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) withCORS(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Access-Control-Allow-Origin", s.origin)
-		w.Header().Set("Access-Control-Allow-Methods", "GET,POST,PATCH,DELETE,OPTIONS")
-		w.Header().Set("Access-Control-Allow-Headers", "Content-Type,Authorization")
+		if s.origin != "" {
+			w.Header().Set("Access-Control-Allow-Origin", s.origin)
+			if s.origin != "*" {
+				w.Header().Add("Vary", "Origin")
+			}
+			w.Header().Set("Access-Control-Allow-Methods", "GET,POST,PATCH,DELETE,OPTIONS")
+			w.Header().Set("Access-Control-Allow-Headers", "Content-Type,Authorization")
+		}
 		if r.Method == http.MethodOptions {
 			w.WriteHeader(http.StatusNoContent)
 			return
 		}
+		next.ServeHTTP(w, r)
+	})
+}
+
+func (s *Server) withSecurityHeaders(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("X-Content-Type-Options", "nosniff")
+		w.Header().Set("X-Frame-Options", "DENY")
+		w.Header().Set("Referrer-Policy", "no-referrer")
+		w.Header().Set("Permissions-Policy", "camera=(), microphone=(), geolocation=()")
 		next.ServeHTTP(w, r)
 	})
 }
@@ -2022,6 +2125,10 @@ func (s *Server) writeError(w http.ResponseWriter, r *http.Request, err error) {
 			s.svc.Translate(locale, "error.project_not_private.message", nil), "")
 	case errors.Is(err, notebook.ErrNotFound):
 		writeError(w, http.StatusNotFound, "not_found", s.svc.Translate(locale, "error.not_found.message", nil), "")
+	case errors.Is(err, notebook.ErrRunning):
+		writeError(w, http.StatusConflict, "notebook_running",
+			s.svc.Translate(locale, "error.notebook_running.message", nil),
+			s.svc.Translate(locale, "error.notebook_running.action", nil))
 	case errors.Is(err, notebook.ErrNotRunning):
 		writeError(w, http.StatusConflict, "notebook_not_running",
 			s.svc.Translate(locale, "error.notebook_not_running.message", nil), "")
@@ -2128,6 +2235,10 @@ func queryInt(r *http.Request, key string, fallback int) int {
 func spaHandler(root string) http.Handler {
 	fileServer := http.FileServer(http.Dir(root))
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Security-Policy",
+			"default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; "+
+				"img-src 'self' data:; font-src 'self'; connect-src 'self'; object-src 'none'; "+
+				"base-uri 'self'; form-action 'self'; frame-ancestors 'none'")
 		cleaned := filepath.Clean(strings.TrimPrefix(r.URL.Path, "/"))
 		if cleaned == "." {
 			cleaned = "index.html"

@@ -295,12 +295,16 @@ func (m *Manager) CanAccess(folderID, userID string) bool {
 // ListFiles returns regular files directly under the folder root.
 func (m *Manager) ListFiles(folderID, userID string) ([]File, error) {
 	m.mu.RLock()
-	folder, ok := m.folders[folderID]
+	existing, ok := m.folders[folderID]
+	var folder Folder
+	if ok {
+		folder = clone(existing)
+	}
 	m.mu.RUnlock()
 	if !ok {
 		return nil, ErrFolderNotFound
 	}
-	if !canRead(folder, userID) {
+	if !canRead(&folder, userID) {
 		return nil, ErrForbidden
 	}
 	entries, err := os.ReadDir(folder.Path)
@@ -325,12 +329,16 @@ func (m *Manager) ListFiles(folderID, userID string) ([]File, error) {
 // ReadFile reads a single regular file after ACL and traversal checks.
 func (m *Manager) ReadFile(folderID, userID, name string) ([]byte, error) {
 	m.mu.RLock()
-	folder, ok := m.folders[folderID]
+	existing, ok := m.folders[folderID]
+	var folder Folder
+	if ok {
+		folder = clone(existing)
+	}
 	m.mu.RUnlock()
 	if !ok {
 		return nil, ErrFolderNotFound
 	}
-	if !canRead(folder, userID) {
+	if !canRead(&folder, userID) {
 		return nil, ErrForbidden
 	}
 	if strings.ContainsAny(name, "/\\") {

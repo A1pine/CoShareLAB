@@ -100,6 +100,10 @@ type persistedFile struct {
 	Version  int                `json:"version"`
 	Accounts []persistedAccount `json:"accounts"`
 	Invites  []persistedInvite  `json:"invites,omitempty"`
+	// Retired keeps deleted usernames from being re-registered. Projects and
+	// wallets are keyed by username, so reuse would hand a new account the
+	// previous owner's workspace.
+	Retired []string `json:"retired,omitempty"`
 }
 
 type session struct {
@@ -148,6 +152,7 @@ type Service struct {
 	byID         map[string]*account
 	invites      map[string]*inviteRecord // sha256(code) -> record
 	tokens       map[string]session       // sha256(token) -> session
+	retired      map[string]bool          // deleted usernames, never reusable
 	path         string
 	ttl          time.Duration
 	now          func() time.Time
@@ -176,6 +181,7 @@ func LoadOrCreate(path string, specs []Spec, options ...Option) (*Service, []Cre
 		byID:         make(map[string]*account),
 		invites:      make(map[string]*inviteRecord),
 		tokens:       make(map[string]session),
+		retired:      make(map[string]bool),
 		path:         path,
 		ttl:          12 * time.Hour,
 		now:          time.Now,
@@ -208,6 +214,9 @@ func LoadOrCreate(path string, specs []Spec, options ...Option) (*Service, []Cre
 		if _, exists := service.accounts[username]; exists {
 			continue
 		}
+		if service.retired[username] {
+			continue
+		}
 		if spec.Role != RoleAdmin && spec.Role != RoleMember {
 			return nil, nil, fmt.Errorf("auth: invalid role %q", spec.Role)
 		}
@@ -236,13 +245,33 @@ func LoadOrCreate(path string, specs []Spec, options ...Option) (*Service, []Cre
 
 // Login verifies credentials and issues a bearer token.
 func (s *Service) Login(username, password string) (string, User, error) {
+	normalized := normalizeUsername(username)
+	// Password verification is intentionally expensive (PBKDF2). Do it outside
+	// the global lock so unauthenticated login attempts cannot serialize every
+	// authenticated request behind the hashing work.
+	s.mu.Lock()
+	account, ok := s.accounts[normalized]
+	if !ok || account.User.Disabled {
+		s.mu.Unlock()
+		return "", User{}, ErrInvalidCredentials
+	}
+	salt := append([]byte(nil), account.Salt...)
+	hash := append([]byte(nil), account.Hash...)
+	s.mu.Unlock()
+	if !verifyHash(salt, hash, password) {
+		return "", User{}, ErrInvalidCredentials
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	account, ok := s.accounts[normalizeUsername(username)]
+	account, ok = s.accounts[normalized]
 	if !ok || account.User.Disabled {
 		return "", User{}, ErrInvalidCredentials
 	}
-	if !verifyPassword(account, password) {
+	// The account may have been disabled or had its password rotated while the
+	// hash was being computed; only issue a token for the exact credential
+	// snapshot that was verified.
+	if subtle.ConstantTimeCompare(account.Salt, salt) != 1 ||
+		subtle.ConstantTimeCompare(account.Hash, hash) != 1 {
 		return "", User{}, ErrInvalidCredentials
 	}
 	token, err := newToken()
@@ -283,8 +312,8 @@ func (s *Service) Authenticate(token string) (User, bool) {
 // CreateUser adds an account and returns its one-time plaintext password.
 func (s *Service) CreateUser(spec Spec) (User, string, error) {
 	username := normalizeUsername(spec.Username)
-	if username == "" {
-		return User{}, "", fmt.Errorf("auth: username is required")
+	if !usernamePattern.MatchString(username) {
+		return User{}, "", ErrInvalidUsername
 	}
 	if spec.Role != RoleAdmin && spec.Role != RoleMember {
 		return User{}, "", fmt.Errorf("auth: invalid role %q", spec.Role)
@@ -292,6 +321,9 @@ func (s *Service) CreateUser(spec Spec) (User, string, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if _, exists := s.accounts[username]; exists {
+		return User{}, "", ErrConflict
+	}
+	if s.retired[username] {
 		return User{}, "", ErrConflict
 	}
 	password, err := generatePassword()
@@ -430,7 +462,14 @@ func (s *Service) DeleteUser(username string) error {
 	delete(s.accounts, normalized)
 	delete(s.byID, account.User.ID)
 	s.revokeUserTokensLocked(account.User.Username)
-	return s.persistLocked()
+	s.retired[normalized] = true
+	if err := s.persistLocked(); err != nil {
+		s.accounts[normalized] = account
+		s.byID[account.User.ID] = account
+		delete(s.retired, normalized)
+		return err
+	}
+	return nil
 }
 
 // Logout revokes a token.
@@ -513,6 +552,11 @@ func (s *Service) load() error {
 		}
 		s.invites[entry.CodeHash] = record
 	}
+	for _, username := range file.Retired {
+		if normalized := normalizeUsername(username); normalized != "" {
+			s.retired[normalized] = true
+		}
+	}
 	return nil
 }
 
@@ -537,6 +581,10 @@ func (s *Service) save() error {
 			Revoked: record.Revoked, LastUsedAt: record.LastUsedAt,
 		})
 	}
+	for username := range s.retired {
+		file.Retired = append(file.Retired, username)
+	}
+	sort.Strings(file.Retired)
 	raw, err := json.MarshalIndent(file, "", "  ")
 	if err != nil {
 		return fmt.Errorf("auth: encode accounts: %w", err)
@@ -695,6 +743,9 @@ func (s *Service) Register(spec Spec, password, inviteCode string) (string, User
 	if _, exists := s.accounts[username]; exists {
 		return "", User{}, ErrConflict
 	}
+	if s.retired[username] {
+		return "", User{}, ErrConflict
+	}
 	record, ok := s.invites[sha256Hex(strings.TrimSpace(inviteCode))]
 	if !ok {
 		return "", User{}, ErrInviteInvalid
@@ -764,11 +815,15 @@ func hashPassword(password string, salt []byte) ([]byte, error) {
 }
 
 func verifyPassword(account *account, password string) bool {
-	candidate, err := hashPassword(password, account.Salt)
+	return verifyHash(account.Salt, account.Hash, password)
+}
+
+func verifyHash(salt, expected []byte, password string) bool {
+	candidate, err := hashPassword(password, salt)
 	if err != nil {
 		return false
 	}
-	return subtle.ConstantTimeCompare(candidate, account.Hash) == 1
+	return subtle.ConstantTimeCompare(candidate, expected) == 1
 }
 
 func generatePassword() (string, error) {

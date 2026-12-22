@@ -95,8 +95,14 @@ function Console({ user }: { user: User }) {
     if (path === "/queue") return <Queue projectId={activeProjectId} navigate={route.navigate} />;
     if (path === "/jobs") return <Jobs projectId={activeProjectId} navigate={route.navigate} />;
     if (path === "/notebooks") return <Notebooks projectId={activeProjectId} />;
-    if (path.startsWith("/jobs/")) {
-      return <JobDetail jobId={decodeURIComponent(path.slice(6))} navigate={route.navigate} />;
+    if (path.startsWith("/jobs/") && path.length > 6) {
+      let jobId = "";
+      try {
+        jobId = decodeURIComponent(path.slice(6));
+      } catch {
+        jobId = "";
+      }
+      if (jobId) return <JobDetail jobId={jobId} navigate={route.navigate} />;
     }
     if (path === "/projects") return <Projects projectId={activeProjectId} onSelect={setProjectId} />;
     if (path === "/ledger") return <Ledger projectId={activeProjectId} navigate={route.navigate} />;
@@ -211,7 +217,7 @@ function Console({ user }: { user: User }) {
           </div>
         </header>
 
-        <main className="content" key={lang}>
+        <main className="content">
           {projectsState.loading && projects.length === 0 ? (
             <div className="page">
               <LoadingState />
@@ -279,7 +285,7 @@ function PasswordDialog({ onClose }: { onClose: () => void }) {
 
   return (
     <div className="dialog-backdrop" onMouseDown={(event) => event.target === event.currentTarget && onClose()}>
-      <div className="dialog" role="dialog" aria-modal="true" aria-labelledby="password-dialog-title">
+      <div className="dialog" role="dialog" aria-modal="true" aria-labelledby="change-password-dialog-title">
         <header className="dialog__head">
           <div>
             <p className="page-head__kicker">{t("role.member")}</p>

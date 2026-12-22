@@ -3,6 +3,7 @@ package auth_test
 import (
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -47,7 +48,9 @@ func TestLoadOrCreatePersistsHashedAccounts(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if info.Mode().Perm() != 0o600 {
+	// Windows reports synthesized permission bits for regular files rather than
+	// the POSIX mode requested at creation.
+	if runtime.GOOS != "windows" && info.Mode().Perm() != 0o600 {
 		t.Fatalf("account file mode = %o", info.Mode().Perm())
 	}
 
@@ -275,6 +278,42 @@ func TestUpdateUnknownUser(t *testing.T) {
 	}
 	if err := service.DeleteUser("missing"); err != auth.ErrUserNotFound {
 		t.Fatalf("err = %v", err)
+	}
+}
+
+func TestCreateUserRejectsInvalidUsername(t *testing.T) {
+	service, _, err := auth.LoadOrCreate("", specs())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := service.CreateUser(auth.Spec{
+		Username: "not a username!", Role: auth.RoleMember,
+	}); err != auth.ErrInvalidUsername {
+		t.Fatalf("invalid create = %v, want ErrInvalidUsername", err)
+	}
+}
+
+func TestDeletedUsernameCannotBeReused(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "accounts.json")
+	service, _, err := auth.LoadOrCreate(path, specs())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := service.CreateUser(auth.Spec{Username: "ghost", Role: auth.RoleMember}); err != nil {
+		t.Fatal(err)
+	}
+	if err := service.DeleteUser("ghost"); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := service.CreateUser(auth.Spec{Username: "ghost", Role: auth.RoleMember}); err != auth.ErrConflict {
+		t.Fatalf("recreate deleted username = %v, want ErrConflict", err)
+	}
+	reloaded, _, err := auth.LoadOrCreate(path, specs())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := reloaded.CreateUser(auth.Spec{Username: "GHOST", Role: auth.RoleMember}); err != auth.ErrConflict {
+		t.Fatalf("recreate after reload = %v, want ErrConflict", err)
 	}
 }
 

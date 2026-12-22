@@ -4,6 +4,7 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -13,6 +14,9 @@ import (
 
 func fakeTools(t *testing.T, authenticated bool) (colab, gcloud string) {
 	t.Helper()
+	if runtime.GOOS == "windows" {
+		t.Skip("fake CLI binaries are POSIX shell scripts")
+	}
 	dir := t.TempDir()
 	colab = filepath.Join(dir, "colab")
 	script := `#!/bin/sh
@@ -94,6 +98,9 @@ func TestOAuthCommandIncludesConfig(t *testing.T) {
 }
 
 func TestRunSmokeUsesCLIAndParsesResult(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("fake CLI binaries are POSIX shell scripts")
+	}
 	dir := t.TempDir()
 	colab := filepath.Join(dir, "colab")
 	script := `#!/bin/sh

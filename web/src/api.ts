@@ -552,13 +552,22 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
     ...init,
     headers: {
       "Content-Type": "application/json",
+      Accept: "application/json",
       "Accept-Language": activeLang,
       ...(authToken ? { Authorization: `Bearer ${authToken}` } : {}),
       ...(init?.headers ?? {}),
     },
   });
   const text = await response.text();
-  const payload = text ? JSON.parse(text) : null;
+  let payload: any = null;
+  let invalidJSON = false;
+  if (text) {
+    try {
+      payload = JSON.parse(text);
+    } catch {
+      invalidJSON = true;
+    }
+  }
   if (response.status === 401 && path !== "/v1/auth/login") {
     window.dispatchEvent(new Event("cosharelab:unauthorized"));
   }
@@ -567,10 +576,13 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
     throw new ApiError(
       response.status,
       error.code ?? "internal",
-      error.message ?? response.statusText,
+      error.message ?? (response.statusText || text.slice(0, 200) || "Request failed"),
       error.action,
       error.field,
     );
+  }
+  if (invalidJSON) {
+    throw new ApiError(response.status, "invalid_response", "Server returned a non-JSON response");
   }
   return payload as T;
 }
