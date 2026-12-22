@@ -4,6 +4,7 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -13,6 +14,9 @@ import (
 
 func fakeRclone(t *testing.T) string {
 	t.Helper()
+	if runtime.GOOS == "windows" {
+		t.Skip("fake rclone is a POSIX shell script")
+	}
 	path := filepath.Join(t.TempDir(), "rclone")
 	script := `#!/bin/sh
 case "$1" in
@@ -62,7 +66,7 @@ func TestConfigureValidationAndMissingRclone(t *testing.T) {
 		t.Fatal("invalid remote accepted")
 	}
 	configured, err := gdrive.New(gdrive.Config{}).Configure("gdrive", "~/Drive/CoShareLAB")
-	if err != nil || !strings.Contains(configured.MountPath, "Drive/CoShareLAB") {
+	if err != nil || !strings.Contains(configured.MountPath, filepath.Join("Drive", "CoShareLAB")) {
 		t.Fatalf("configure = %+v %v", configured, err)
 	}
 }

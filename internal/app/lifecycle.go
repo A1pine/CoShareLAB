@@ -140,6 +140,13 @@ func (s *Service) expandGPULocked(job *domain.Job, actor string, now time.Time, 
 	if job.State.Terminal() {
 		return &ValidationError{Code: "already_finished"}
 	}
+	// Expanding candidates can raise the reservation. Only allow it before the
+	// first successful claim so the hold, spend and attempt history stay
+	// consistent; otherwise the job would run on a costlier GPU while holding
+	// credits reserved for a cheaper one.
+	if job.State != domain.StateQueued || len(job.Attempts) > 0 || job.SpentCredits > 0 {
+		return &ValidationError{Code: "expand_not_allowed", Field: "gpus"}
+	}
 	candidates := append([]domain.GPUModel(nil), job.Resource.GPUPreference...)
 	if len(models) == 0 {
 		for _, spec := range s.catalog.GPUs() {
@@ -152,8 +159,27 @@ func (s *Service) expandGPULocked(job *domain.Job, actor string, now time.Time, 
 	if err != nil {
 		return &ValidationError{Code: "gpu_invalid", Field: "gpus"}
 	}
-	job.Resource.GPUPreference = normalized
-	job.Resource.AllowFallback = true
+	resource := job.Resource
+	resource.GPUPreference = normalized
+	resource.AllowFallback = true
+	hold, primary, err := s.recomputeHold(job, resource, normalized)
+	if err != nil {
+		return err
+	}
+	// Recompute the reservation before mutating the job. The current hold is
+	// still outstanding for a fresh queued job, so only the difference is held.
+	delta := round3(hold - job.HoldCredits)
+	if delta > 0 {
+		if _, err := s.ledger.Hold(job.ProjectID, job.ID, delta, "ledger.hold.expand", now); err != nil {
+			return &ValidationError{Code: "expand_insufficient", Field: "gpus"}
+		}
+		job.HoldCredits = round3(job.HoldCredits + delta)
+	}
+	if hold > job.RequestedHold {
+		job.RequestedHold = hold
+	}
+	job.Estimate = primary
+	job.Resource = resource
 	job.Claim.NextRetryAt = nil
 	job.Claim.LastReasonCode = ""
 	job.Claim.BackoffStep = 0
@@ -161,6 +187,49 @@ func (s *Service) expandGPULocked(job *domain.Job, actor string, now time.Time, 
 		"candidates": normalized,
 	})
 	return nil
+}
+
+// recomputeHold prices an expanded GPU candidate set for a queued job. It
+// mirrors prepare's hold calculation without re-running request validation, so
+// a policy change is priced consistently with the original submission.
+func (s *Service) recomputeHold(job *domain.Job, resource domain.ResourcePolicy, candidates []domain.GPUModel) (float64, domain.CostEstimate, error) {
+	template, ok := s.catalog.Template(job.TemplateID)
+	if !ok {
+		return 0, domain.CostEstimate{}, &ValidationError{Code: "template_unknown", Field: "templateId"}
+	}
+	project, ok := s.repo.Project(job.ProjectID)
+	if !ok {
+		return 0, domain.CostEstimate{}, ErrNotFound
+	}
+	all := append([]domain.GPUModel(nil), candidates...)
+	if resource.AllowFallback {
+		for _, fallback := range []domain.GPUModel{domain.GPUT4, domain.GPUL4} {
+			if !containsGPU(all, fallback) {
+				all = append(all, fallback)
+			}
+		}
+	}
+	estimates := make([]domain.CostEstimate, 0, len(all))
+	for _, model := range all {
+		if !project.AllowsGPU(model) {
+			continue
+		}
+		estimate, err := s.catalog.Estimate(template, model, job.Scheduling.QOS,
+			job.Execution.MaxRuntimeMinutes, resource.MinVRAMGB)
+		if err != nil {
+			continue
+		}
+		estimates = append(estimates, estimate)
+	}
+	if len(estimates) == 0 {
+		return 0, domain.CostEstimate{}, &ValidationError{Code: "no_candidate", Field: "gpus"}
+	}
+	prep := prepared{
+		project: project, template: template, resource: resource, execution: job.Execution,
+		budget: job.Budget, scheduling: job.Scheduling, estimates: estimates,
+		primary: choosePrimary(estimates),
+	}
+	return s.requestedHold(prep), prep.primary, nil
 }
 
 func (s *Service) setPolicyLocked(job *domain.Job, actor string, now time.Time, policy string, value bool) error {
@@ -538,8 +607,8 @@ func (s *Service) runStep(ctx context.Context, job *domain.Job, now time.Time, r
 		return s.finalizeSuccess(ctx, job, now, report)
 	}
 
-	if job.Budget.AutoStopAtLimit && job.Budget.MaxCredits > 0 &&
-		job.SpentCredits >= job.Budget.MaxCredits-1e-9 {
+	// MaxCredits is a hard cap regardless of the legacy autoStopAtLimit flag.
+	if job.Budget.MaxCredits > 0 && job.SpentCredits >= job.Budget.MaxCredits-1e-9 {
 		return s.failJob(ctx, job, attempt, domain.ReasonBudgetHardStop,
 			"hard budget limit reached", now, report)
 	}

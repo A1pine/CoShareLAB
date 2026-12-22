@@ -281,9 +281,14 @@ func (s *Service) Overview(projectID string, locales ...i18n.Locale) (*Overview,
 	if len(projects) == 0 {
 		return nil, ErrNotFound
 	}
+	if projectID == "" {
+		// An empty ID must never fall back to an arbitrary project; callers have
+		// to resolve and authorize a concrete project first.
+		return nil, ErrForbidden
+	}
 	var project *domain.Project
 	for _, candidate := range projects {
-		if projectID == "" || candidate.ID == projectID {
+		if candidate.ID == projectID {
 			project = candidate
 			break
 		}

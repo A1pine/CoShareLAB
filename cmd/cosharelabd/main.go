@@ -10,6 +10,7 @@ import (
 	"flag"
 	"fmt"
 	"log/slog"
+	"net"
 	"net/http"
 	"os"
 	"os/signal"
@@ -66,8 +67,10 @@ func main() {
 			os.Exit(1)
 		}
 		for _, credential := range credentials {
+			// Never write plaintext bootstrap passwords to logs: log collectors
+			// usually retain and fan them out beyond the 0600 credential file.
 			logger.Info("bootstrap account", "username", credential.Username,
-				"password", credential.Password, "role", credential.Role)
+				"role", credential.Role, "credentials", *credentialsPath)
 		}
 		logger.Info("bootstrap credentials written", "path", *credentialsPath)
 	} else {
@@ -115,7 +118,7 @@ func main() {
 		DevMode:      *colabDev,
 	}
 	if colabConfig.RedirectURL == "" {
-		colabConfig.RedirectURL = "http://127.0.0.1" + *addr + "/v1/admin/colab/callback"
+		colabConfig.RedirectURL = defaultColabRedirect(*addr)
 	}
 	if colabConfig.ConsoleURL == "" {
 		colabConfig.ConsoleURL = "http://localhost:5173/admin"
@@ -156,7 +159,6 @@ func main() {
 				return
 			case <-ticker.C:
 				report, err := svc.Tick(ctx)
-				notebooks.Tick(ctx)
 				if err != nil {
 					logger.Error("tick", "error", err)
 					continue
@@ -169,14 +171,33 @@ func main() {
 		}
 	}()
 
+	// Notebook kernels can block for minutes on remote CLI calls. Keep their
+	// billing/stop sweep on its own ticker so it can never delay job claiming,
+	// settlement or lease recovery.
+	go func() {
+		ticker := time.NewTicker(*tickEvery)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-ticker.C:
+				notebooks.Tick(ctx)
+			}
+		}
+	}()
+
 	server := &http.Server{
 		Addr: *addr,
 		Handler: api.New(api.Config{
 			Service: svc, Auth: accounts, Colab: colab, CLI: cli, SmokeScript: *colabSmokeScript,
 			Notebooks: notebooks, Shared: sharedFolders, GDrive: gdriveMount, Proxy: proxyPool,
-			StaticDir: *staticDir, Logger: logger,
+			StaticDir: *staticDir, AllowedOrigin: os.Getenv("CORS_ALLOWED_ORIGIN"), Logger: logger,
 		}).Handler(),
 		ReadHeaderTimeout: 5 * time.Second,
+		ReadTimeout:       15 * time.Second,
+		IdleTimeout:       120 * time.Second,
+		MaxHeaderBytes:    1 << 20,
 	}
 	go func() {
 		logger.Info("cosharelab listening", "addr", *addr, "console", *staticDir)
@@ -192,6 +213,21 @@ func main() {
 	defer cancel()
 	_ = server.Shutdown(shutdown)
 	logger.Info("stopped")
+}
+
+// defaultColabRedirect builds a browser-reachable loopback callback for the
+// configured listen address. Concatenating "http://127.0.0.1" with a host:port
+// addr produced URLs such as http://127.0.0.1127.0.0.1:8080.
+func defaultColabRedirect(addr string) string {
+	host, port, err := net.SplitHostPort(addr)
+	if err != nil {
+		return "http://127.0.0.1:8080/v1/admin/colab/callback"
+	}
+	switch host {
+	case "", "0.0.0.0", "::", "[::]":
+		host = "127.0.0.1"
+	}
+	return "http://" + net.JoinHostPort(host, port) + "/v1/admin/colab/callback"
 }
 
 func writeCredentials(path string, credentials []auth.Credential) error {

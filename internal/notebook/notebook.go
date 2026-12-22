@@ -108,13 +108,21 @@ type Config struct {
 
 // Manager owns notebooks and their kernel lifecycle.
 type Manager struct {
-	mu        sync.Mutex
-	notebooks map[string]*Notebook
+	mu        sync.RWMutex
+	notebooks map[string]*notebookEntry
 	ledger    *ledger.Service
 	catalog   *domain.Catalog
 	kernel    Kernel
 	shared    *shared.Manager
 	now       func() time.Time
+}
+
+// notebookEntry carries one notebook's own lock. Kernel calls can block for
+// minutes, so they must never hold a manager-wide lock that would stall every
+// other notebook and the billing sweep.
+type notebookEntry struct {
+	mu   sync.Mutex
+	book *Notebook
 }
 
 // New builds the notebook manager.
@@ -126,9 +134,27 @@ func New(cfg Config) *Manager {
 		cfg.Catalog = domain.DefaultCatalog()
 	}
 	return &Manager{
-		notebooks: make(map[string]*Notebook), ledger: cfg.Ledger, catalog: cfg.Catalog,
+		notebooks: make(map[string]*notebookEntry), ledger: cfg.Ledger, catalog: cfg.Catalog,
 		kernel: cfg.Kernel, shared: cfg.Shared, now: cfg.Clock,
 	}
+}
+
+func (m *Manager) lockExisting(id string) (*notebookEntry, bool) {
+	m.mu.RLock()
+	entry, ok := m.notebooks[id]
+	m.mu.RUnlock()
+	if !ok {
+		return nil, false
+	}
+	entry.mu.Lock()
+	m.mu.RLock()
+	current, ok := m.notebooks[id]
+	m.mu.RUnlock()
+	if !ok || current != entry {
+		entry.mu.Unlock()
+		return nil, false
+	}
+	return entry, true
 }
 
 // Create registers a notebook. The API has already checked project access.
@@ -151,20 +177,32 @@ func (m *Manager) Create(projectID, ownerID, name string, cells []Cell) (*Notebo
 		State: StateClosed, CreatedAt: now, UpdatedAt: now,
 	}
 	m.mu.Lock()
-	m.notebooks[id] = notebook
+	m.notebooks[id] = &notebookEntry{book: notebook}
 	m.mu.Unlock()
 	return notebook.Clone(), nil
 }
 
 // List returns project notebooks, newest first.
 func (m *Manager) List(projectID string) []*Notebook {
-	m.mu.Lock()
-	defer m.mu.Unlock()
 	out := make([]*Notebook, 0)
-	for _, notebook := range m.notebooks {
-		if projectID == "" || notebook.ProjectID == projectID {
-			out = append(out, notebook.Clone())
+	if projectID == "" {
+		return out
+	}
+	m.mu.RLock()
+	entries := make([]*notebookEntry, 0, len(m.notebooks))
+	for _, entry := range m.notebooks {
+		entries = append(entries, entry)
+	}
+	m.mu.RUnlock()
+	for _, entry := range entries {
+		entry.mu.Lock()
+		m.mu.RLock()
+		current, ok := m.notebooks[entry.book.ID]
+		m.mu.RUnlock()
+		if ok && current == entry && entry.book.ProjectID == projectID {
+			out = append(out, entry.book.Clone())
 		}
+		entry.mu.Unlock()
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].UpdatedAt.After(out[j].UpdatedAt) })
 	return out
@@ -172,73 +210,94 @@ func (m *Manager) List(projectID string) []*Notebook {
 
 // Get returns one notebook.
 func (m *Manager) Get(id string) (*Notebook, error) {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	notebook, ok := m.notebooks[id]
+	entry, ok := m.lockExisting(id)
 	if !ok {
 		return nil, ErrNotFound
 	}
-	return notebook.Clone(), nil
+	defer entry.mu.Unlock()
+	return entry.book.Clone(), nil
 }
 
 // Update saves name/cells/limits while preserving runtime state.
 func (m *Manager) Update(id, name string, cells []Cell, gpu string, maxRuntime int, maxCredits float64) (*Notebook, error) {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	notebook, ok := m.notebooks[id]
+	entry, ok := m.lockExisting(id)
 	if !ok {
 		return nil, ErrNotFound
 	}
+	defer entry.mu.Unlock()
+	notebook := entry.book
+	newName := notebook.Name
 	if strings.TrimSpace(name) != "" {
-		notebook.Name = strings.TrimSpace(name)
+		newName = strings.TrimSpace(name)
 	}
+	newGPU := notebook.GPU
+	if gpu != "" {
+		normalized := strings.ToUpper(strings.TrimSpace(gpu))
+		if _, ok := m.catalog.GPU(domain.GPUModel(normalized)); !ok {
+			return nil, fmt.Errorf("notebook: unsupported GPU")
+		}
+		newGPU = normalized
+	}
+	newRuntime := notebook.MaxRuntimeMinutes
+	if maxRuntime > 0 && maxRuntime <= 480 {
+		newRuntime = maxRuntime
+	}
+	newCredits := notebook.MaxCredits
+	if maxCredits > 0 {
+		newCredits = maxCredits
+	}
+	// Rate and budget decide billing. Changing them under a live kernel would
+	// let an expensive real session be re-priced as a cheaper GPU.
+	if notebook.State == StateRunning || notebook.State == StateStarting {
+		if newGPU != notebook.GPU || newRuntime != notebook.MaxRuntimeMinutes ||
+			newCredits != notebook.MaxCredits {
+			return nil, fmt.Errorf("%w: GPU, runtime and credit limits are locked while the kernel is active", ErrRunning)
+		}
+	}
+	notebook.Name = newName
 	if cells != nil {
 		notebook.Cells = trimCells(cells)
 	}
-	if gpu != "" {
-		if _, ok := m.catalog.GPU(domain.GPUModel(strings.ToUpper(gpu))); !ok {
-			return nil, fmt.Errorf("notebook: unsupported GPU")
-		}
-		notebook.GPU = strings.ToUpper(gpu)
-	}
-	if maxRuntime > 0 && maxRuntime <= 480 {
-		notebook.MaxRuntimeMinutes = maxRuntime
-	}
-	if maxCredits > 0 {
-		notebook.MaxCredits = maxCredits
-	}
+	notebook.GPU = newGPU
+	notebook.MaxRuntimeMinutes = newRuntime
+	notebook.MaxCredits = newCredits
 	notebook.UpdatedAt = m.now()
 	return notebook.Clone(), nil
 }
 
 // Delete stops a running kernel and removes the notebook.
 func (m *Manager) Delete(ctx context.Context, id string) error {
-	m.mu.Lock()
-	notebook, ok := m.notebooks[id]
+	entry, ok := m.lockExisting(id)
 	if !ok {
-		m.mu.Unlock()
 		return ErrNotFound
 	}
-	if notebook.State == StateRunning && notebook.SessionName != "" {
+	defer entry.mu.Unlock()
+	notebook := entry.book
+	if notebook.SessionName != "" {
 		if err := m.kernel.StopSession(ctx, notebook.SessionName); err != nil {
 			notebook.LastError = err.Error()
+			notebook.UpdatedAt = m.now()
 			return fmt.Errorf("%w: %v", ErrKernel, err)
 		}
 		m.release(notebook, "notebook deleted")
+		notebook.SessionName = ""
 	}
-	delete(m.notebooks, id)
+	m.mu.Lock()
+	if current, ok := m.notebooks[id]; ok && current == entry {
+		delete(m.notebooks, id)
+	}
 	m.mu.Unlock()
 	return nil
 }
 
 // Start reserves credits and creates a persistent real Colab session.
 func (m *Manager) Start(ctx context.Context, id string) (*Notebook, error) {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	notebook, ok := m.notebooks[id]
+	entry, ok := m.lockExisting(id)
 	if !ok {
 		return nil, ErrNotFound
 	}
+	defer entry.mu.Unlock()
+	notebook := entry.book
 	if notebook.State == StateRunning {
 		return nil, ErrRunning
 	}
@@ -267,7 +326,11 @@ func (m *Manager) Start(ctx context.Context, id string) (*Notebook, error) {
 	notebook.SessionName = "nb-" + strings.TrimPrefix(notebook.ID, "nb_")[:8]
 	if err := m.kernel.StartSession(ctx, notebook.GPU, notebook.SessionName); err != nil {
 		_, _ = m.ledger.Release(notebook.ProjectID, notebook.ID, hold, "notebook start failed", m.now())
+		// A failed start may still have created a partially provisioned remote
+		// session; try to stop it so it cannot outlive the control-plane record.
+		_ = m.kernel.StopSession(ctx, notebook.SessionName)
 		notebook.HoldCredits = 0
+		notebook.SessionName = ""
 		notebook.State = StateError
 		notebook.LastError = err.Error()
 		return nil, fmt.Errorf("%w: %v", ErrKernel, err)
@@ -282,12 +345,12 @@ func (m *Manager) Start(ctx context.Context, id string) (*Notebook, error) {
 
 // Stop bills the final usage, stops the remote session and releases the hold.
 func (m *Manager) Stop(ctx context.Context, id string) (*Notebook, error) {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	notebook, ok := m.notebooks[id]
+	entry, ok := m.lockExisting(id)
 	if !ok {
 		return nil, ErrNotFound
 	}
+	defer entry.mu.Unlock()
+	notebook := entry.book
 	if notebook.State != StateRunning {
 		return notebook.Clone(), nil
 	}
@@ -308,12 +371,12 @@ func (m *Manager) Stop(ctx context.Context, id string) (*Notebook, error) {
 
 // RunCell executes one code cell in the running kernel and stores its output.
 func (m *Manager) RunCell(ctx context.Context, id string, index int) (*Notebook, error) {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	notebook, ok := m.notebooks[id]
+	entry, ok := m.lockExisting(id)
 	if !ok {
 		return nil, ErrNotFound
 	}
+	defer entry.mu.Unlock()
+	notebook := entry.book
 	if notebook.State != StateRunning || notebook.SessionName == "" {
 		return nil, ErrNotRunning
 	}
@@ -325,7 +388,14 @@ func (m *Manager) RunCell(ctx context.Context, id string, index int) (*Notebook,
 		return notebook.Clone(), nil
 	}
 	m.billLocked(notebook)
-	output, err := m.execCell(ctx, notebook, cell.Source)
+	runCtx, cancel, ok := m.cellContext(ctx, notebook)
+	if !ok {
+		notebook.LastError = "credit budget exhausted"
+		notebook.UpdatedAt = m.now()
+		return notebook.Clone(), ErrBudget
+	}
+	defer cancel()
+	output, err := m.execCell(runCtx, notebook, cell.Source)
 	cell.Outputs = []string{output}
 	notebook.UpdatedAt = m.now()
 	if err != nil {
@@ -338,12 +408,12 @@ func (m *Manager) RunCell(ctx context.Context, id string, index int) (*Notebook,
 
 // RunAll executes every code cell sequentially, billing between cells.
 func (m *Manager) RunAll(ctx context.Context, id string) (*Notebook, error) {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	notebook, ok := m.notebooks[id]
+	entry, ok := m.lockExisting(id)
 	if !ok {
 		return nil, ErrNotFound
 	}
+	defer entry.mu.Unlock()
+	notebook := entry.book
 	if notebook.State != StateRunning || notebook.SessionName == "" {
 		return nil, ErrNotRunning
 	}
@@ -351,12 +421,14 @@ func (m *Manager) RunAll(ctx context.Context, id string) (*Notebook, error) {
 		if notebook.Cells[i].Type == "markdown" {
 			continue
 		}
-		if notebook.HoldCredits <= 0 {
-			notebook.LastError = "credit hold exhausted"
+		m.billLocked(notebook)
+		runCtx, cancel, ok := m.cellContext(ctx, notebook)
+		if !ok {
+			notebook.LastError = "credit budget exhausted"
 			break
 		}
-		m.billLocked(notebook)
-		output, err := m.execCell(ctx, notebook, notebook.Cells[i].Source)
+		output, err := m.execCell(runCtx, notebook, notebook.Cells[i].Source)
+		cancel()
 		notebook.Cells[i].Outputs = []string{output}
 		notebook.UpdatedAt = m.now()
 		if err != nil {
@@ -369,12 +441,12 @@ func (m *Manager) RunAll(ctx context.Context, id string) (*Notebook, error) {
 
 // Import copies an ACL-controlled shared file into the running session.
 func (m *Manager) Import(ctx context.Context, id, folderID, userID, fileName string) (*Notebook, error) {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	notebook, ok := m.notebooks[id]
+	entry, ok := m.lockExisting(id)
 	if !ok {
 		return nil, ErrNotFound
 	}
+	defer entry.mu.Unlock()
+	notebook := entry.book
 	if notebook.State != StateRunning || notebook.SessionName == "" {
 		return nil, ErrNotRunning
 	}
@@ -415,43 +487,107 @@ func (m *Manager) Import(ctx context.Context, id, folderID, userID, fileName str
 
 // StopAll terminates every running notebook (used on shutdown).
 func (m *Manager) StopAll(ctx context.Context) {
-	m.mu.Lock()
-	running := make([]*Notebook, 0)
-	for _, notebook := range m.notebooks {
-		if notebook.State == StateRunning {
-			running = append(running, notebook)
-		}
+	m.mu.RLock()
+	ids := make([]string, 0, len(m.notebooks))
+	for id := range m.notebooks {
+		ids = append(ids, id)
 	}
-	m.mu.Unlock()
-	for _, notebook := range running {
-		_, _ = m.Stop(ctx, notebook.ID)
+	m.mu.RUnlock()
+	for _, id := range ids {
+		_, _ = m.Stop(ctx, id)
 	}
 }
 
 // Tick bills running notebooks and enforces runtime/budget limits.
 func (m *Manager) Tick(ctx context.Context) {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	for _, notebook := range m.notebooks {
-		if notebook.State != StateRunning {
+	m.mu.RLock()
+	entries := make(map[string]*notebookEntry, len(m.notebooks))
+	for id, entry := range m.notebooks {
+		entries[id] = entry
+	}
+	m.mu.RUnlock()
+
+	var group sync.WaitGroup
+	for id, entry := range entries {
+		// A notebook busy with a kernel call is skipped for this sweep rather
+		// than queued: its next successful sweep bills the full elapsed time
+		// from LastBilledAt. This keeps other notebooks' billing on schedule.
+		if !entry.mu.TryLock() {
 			continue
 		}
-		m.billLocked(notebook)
-		if notebook.HoldCredits <= 0 || notebook.SpentCredits >= notebook.MaxCredits ||
-			(notebook.StartedAt != nil && m.now().Sub(*notebook.StartedAt).Minutes() >= float64(notebook.MaxRuntimeMinutes)) {
-			if notebook.SessionName != "" {
-				if err := m.kernel.StopSession(ctx, notebook.SessionName); err != nil {
-					notebook.LastError = err.Error()
-					notebook.UpdatedAt = m.now()
-					continue
-				}
+		m.mu.RLock()
+		current, ok := m.notebooks[id]
+		m.mu.RUnlock()
+		if !ok || current != entry {
+			entry.mu.Unlock()
+			continue
+		}
+		group.Add(1)
+		go func(entry *notebookEntry) {
+			defer group.Done()
+			defer entry.mu.Unlock()
+			m.tickLocked(ctx, entry.book)
+		}(entry)
+	}
+	group.Wait()
+}
+
+func (m *Manager) tickLocked(ctx context.Context, notebook *Notebook) {
+	if notebook.State != StateRunning {
+		return
+	}
+	m.billLocked(notebook)
+	if notebook.HoldCredits <= 0 || notebook.SpentCredits >= notebook.MaxCredits ||
+		(notebook.StartedAt != nil && m.now().Sub(*notebook.StartedAt).Minutes() >= float64(notebook.MaxRuntimeMinutes)) {
+		if notebook.SessionName != "" {
+			if err := m.kernel.StopSession(ctx, notebook.SessionName); err != nil {
+				notebook.LastError = err.Error()
+				notebook.UpdatedAt = m.now()
+				return
 			}
-			m.release(notebook, "notebook limit reached")
-			notebook.State = StateStopped
-			notebook.SessionName = ""
-			notebook.UpdatedAt = m.now()
+		}
+		m.release(notebook, "notebook limit reached")
+		notebook.State = StateStopped
+		notebook.SessionName = ""
+		notebook.UpdatedAt = m.now()
+	}
+}
+
+// cellContext bounds one cell execution by the remaining credit hold, the
+// MaxCredits cap and the remaining wall-clock runtime. The CLI bridge stops the
+// local command when the deadline fires; the next billing tick also tries to
+// stop the remote kernel if the hold is exhausted.
+func (m *Manager) cellContext(ctx context.Context, notebook *Notebook) (context.Context, context.CancelFunc, bool) {
+	if notebook.HoldCredits <= 0 {
+		return nil, nil, false
+	}
+	spec, ok := m.catalog.GPU(domain.GPUModel(notebook.GPU))
+	if !ok || spec.RatePerMinute <= 0 {
+		return nil, nil, false
+	}
+	credits := notebook.HoldCredits
+	if remaining := notebook.MaxCredits - notebook.SpentCredits; remaining < credits {
+		credits = remaining
+	}
+	if credits <= 0 {
+		return nil, nil, false
+	}
+	minutes := credits / spec.RatePerMinute
+	if notebook.StartedAt != nil {
+		runtime := float64(notebook.MaxRuntimeMinutes) - m.now().Sub(*notebook.StartedAt).Minutes()
+		if runtime < minutes {
+			minutes = runtime
 		}
 	}
+	if minutes <= 0 {
+		return nil, nil, false
+	}
+	duration := time.Duration(minutes * float64(time.Minute))
+	if duration <= 0 {
+		return nil, nil, false
+	}
+	runCtx, cancel := context.WithTimeout(ctx, duration)
+	return runCtx, cancel, true
 }
 
 func (m *Manager) billLocked(notebook *Notebook) {

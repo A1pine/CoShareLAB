@@ -90,7 +90,7 @@ export function buildPayload(
   draft: Draft,
   projectId: string,
   template: Template | undefined,
-  submittedBy = "u_lin",
+  submittedBy = "",
 ): SubmitPayload {
   const inputs = draft.inputsText
     .split("\n")

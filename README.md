@@ -30,10 +30,12 @@ npm install
 npm run dev
 ```
 
-On first boot the daemon creates four accounts — one admin and three members — and prints their
-generated passwords. The same one-time report is written to `var/bootstrap-credentials.txt`
-(mode 0600); account hashes live in `var/accounts.json`. No demo projects or jobs are created:
-each account receives its own empty workspace with 100 starting credits.
+On first boot the daemon creates four accounts — one admin and three members — and writes their
+generated passwords only to `var/bootstrap-credentials.txt` (mode 0600) on the backend host.
+The startup log records usernames, roles and that file path, never the passwords. Read the file
+locally, then remove it after the first sign-in. Account hashes live in `var/accounts.json`.
+No demo projects or jobs are created: each account receives its own empty workspace with
+100 starting credits.
 
 Admin → Shared folders includes a **GDrive mount** panel: configure the rclone remote and mount path,
 test the remote, mount/unmount and use the mount as the CoShareLAB root. rclone plus macFUSE (macOS)
@@ -108,6 +110,11 @@ runs a fixed MNIST script with `colab run --gpu T4`; `--timeout` is the CLI's no
 the VM is auto-released when the script exits. A real T4 run is recorded in
 [`docs/E2E_REAL_GPU.md`](docs/E2E_REAL_GPU.md).
 
+The API is same-origin by default and sends `X-Content-Type-Options`, `X-Frame-Options`,
+`Referrer-Policy` and `Permissions-Policy` headers. If the console is served from a different
+origin, set `CORS_ALLOWED_ORIGIN` to that exact origin (or `*` only in a trusted lab) and restart.
+The built console also serves a self-only Content-Security-Policy.
+
 If port 8080 is taken, start the API with `-addr :8081` and the console with
 `VITE_API_TARGET=http://127.0.0.1:8081 npm run dev`.
 
@@ -147,6 +154,12 @@ If port 8080 is taken, start the API with `-addr :8081` and the console with
 | Disconnecting an account with live sessions is refused | `colabauth.Disconnect` | `colabauth/colabauth_test.go` |
 | SOCKS5/HTTP proxies are validated and credentials masked | `proxy.Manager.Add` | `proxy/proxy_test.go` |
 | Proxy quality reflects latency and success rate | `proxy.Manager.Test` | `proxy/proxy_test.go` |
+| No accessible project never falls back to an arbitrary project | `api.resolveProjectID` | `api/hardening_test.go` |
+| Hard budget fuse cannot be disabled with `autoStopAtLimit=false` | `app.prepare` / `runStep` | `app/hardening_test.go` |
+| Expanding GPU candidates re-holds the extra credits | `app.expandGPULocked` | `app/hardening_test.go` |
+| Urgent QOS requires the project owner or a platform admin | `app.prepare` | `app/hardening_test.go` |
+| Removed members stop receiving project SSE events | `api.handleEventStream` | `api/hardening_test.go` |
+| Notebook GPU, runtime and credit limits are locked while the kernel runs | `notebook.Manager.Update` | `notebook/notebook_test.go` |
 
 ## API
 
@@ -280,11 +293,17 @@ cd web && npx tsc --noEmit && npm run build
 - Object storage, NATS/Postgres, Prometheus and an external watchdog are ports, not deployments.
 - Off-peak scheduling windows, reservations, true dual-GPU migration and admin force-stop are not
   wired yet; the flags and event vocabulary exist so they can be added without schema changes.
+- Every user-created project receives the 100-credit onboarding grant and there is no per-user
+  project cap yet; treat those credits as demo points, not a billing boundary. The project daily
+  limit is also checked at submission time and does not count outstanding holds or notebook starts.
 - Public projects are readable and usable by every signed-in user. Private projects stay hidden from
   other users **and platform admins**; the owner manages collaborators explicitly.
 - Admin credit adjustments target the user's personal workspace wallet. Projects created by a user
   keep separate wallets (each starts with 100 onboarding credits). Project deletion removes its jobs but keeps
   ledger entries for audit.
 - Simulation advances 30 s of runtime per 900 ms tick; production would reconcile real clocks.
+- Notebook concurrency is not yet included in a project's `ConcurrencyLimit`; job concurrency is.
+- Bearer tokens live in browser `localStorage`; serve the console over HTTPS and keep the
+  dependency tree patched for XSS defense in depth.
 
 `design.md` is the source product brief and is intentionally untracked.

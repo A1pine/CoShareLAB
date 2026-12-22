@@ -143,3 +143,87 @@ func TestNotebookBudgetAndImportPermissions(t *testing.T) {
 		t.Fatalf("unauthorized import = %v", err)
 	}
 }
+
+type stopFailKernel struct {
+	fakeKernel
+}
+
+func (f *stopFailKernel) StopSession(context.Context, string) error {
+	return errors.New("stop failed")
+}
+
+func TestDeleteReleasesManagerLockWhenKernelStopFails(t *testing.T) {
+	now := time.Now()
+	wallet := ledger.New()
+	if _, err := wallet.Grant("proj_1", 10, "seed", now); err != nil {
+		t.Fatal(err)
+	}
+	manager := notebook.New(notebook.Config{
+		Ledger: wallet, Catalog: domain.DefaultCatalog(), Kernel: &stopFailKernel{},
+		Clock: func() time.Time { return now },
+	})
+	book, err := manager.Create("proj_1", "lin", "Notebook", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := manager.Start(context.Background(), book.ID); err != nil {
+		t.Fatal(err)
+	}
+	if err := manager.Delete(context.Background(), book.ID); !errors.Is(err, notebook.ErrKernel) {
+		t.Fatalf("delete with failing kernel = %v", err)
+	}
+
+	done := make(chan error, 1)
+	go func() {
+		_, err := manager.Get(book.ID)
+		done <- err
+	}()
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatalf("get after failed delete = %v", err)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("notebook manager lock leaked after a failed delete")
+	}
+}
+
+func TestUpdateLocksRuntimeConfigWhileRunning(t *testing.T) {
+	now := time.Now()
+	wallet := ledger.New()
+	if _, err := wallet.Grant("proj_1", 100, "seed", now); err != nil {
+		t.Fatal(err)
+	}
+	manager := notebook.New(notebook.Config{
+		Ledger: wallet, Catalog: domain.DefaultCatalog(), Kernel: &fakeKernel{},
+		Clock: func() time.Time { return now },
+	})
+	book, err := manager.Create("proj_1", "lin", "Notebook", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	book, err = manager.Update(book.ID, book.Name, book.Cells, "A100", 30, 5)
+	if err != nil {
+		t.Fatalf("pre-start GPU update: %v", err)
+	}
+	if _, err := manager.Start(context.Background(), book.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := manager.Update(book.ID, "ShouldNotApply", book.Cells, "T4", 30, 5); !errors.Is(err, notebook.ErrRunning) {
+		t.Fatalf("GPU change while running = %v, want ErrRunning", err)
+	}
+	renamed, err := manager.Update(book.ID, "Renamed", book.Cells, "A100", 30, 5)
+	if err != nil || renamed.Name != "Renamed" {
+		t.Fatalf("renaming a running notebook = %+v, %v", renamed, err)
+	}
+	if _, err := manager.Update(book.ID, "AlsoShouldNotApply", book.Cells, "A100", 30, 6); !errors.Is(err, notebook.ErrRunning) {
+		t.Fatalf("credit-limit change while running = %v, want ErrRunning", err)
+	}
+	current, err := manager.Get(book.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if current.Name != "Renamed" || current.GPU != "A100" || current.MaxCredits != 5 {
+		t.Fatalf("rejected update mutated the notebook: %+v", current)
+	}
+}

@@ -7,7 +7,7 @@ import {
   useState,
   type ReactNode,
 } from "react";
-import { api, setAuthToken, type User } from "./api";
+import { ApiError, api, setAuthToken, type User } from "./api";
 
 const TOKEN_KEY = "cosharelab.token";
 const USER_KEY = "cosharelab.user";
@@ -76,11 +76,22 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       .then((response) => {
         if (!alive) return;
         setUser(response.user);
-        localStorage.setItem(USER_KEY, JSON.stringify(response.user));
+        try {
+          localStorage.setItem(USER_KEY, JSON.stringify(response.user));
+        } catch {
+          // The in-memory session still works when storage is unavailable.
+        }
         setReady(true);
       })
-      .catch(() => {
-        if (alive) clear();
+      .catch((cause) => {
+        if (!alive) return;
+        // Only a definitive auth rejection signs the user out. A transient
+        // 500/timeout must not destroy a still-valid local session.
+        if (cause instanceof ApiError && cause.status === 401) {
+          clear();
+          return;
+        }
+        setReady(true);
       });
     return () => {
       alive = false;
@@ -98,8 +109,12 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     setToken(token);
     setUser(user);
     setReady(true);
-    localStorage.setItem(TOKEN_KEY, token);
-    localStorage.setItem(USER_KEY, JSON.stringify(user));
+    try {
+      localStorage.setItem(TOKEN_KEY, token);
+      localStorage.setItem(USER_KEY, JSON.stringify(user));
+    } catch {
+      // Session remains usable in memory.
+    }
   }, []);
 
   const login = useCallback(async (username: string, password: string) => {

@@ -1,4 +1,5 @@
 import { api } from "../api";
+import { useAuth } from "../auth";
 import { EmptyState, ErrorState, LoadingState, PageHeader, Panel } from "../components";
 import { formatCredits, formatPercent } from "../format";
 import { usePolling } from "../hooks";
@@ -6,8 +7,10 @@ import { useI18n } from "../i18n";
 
 export function Resources() {
   const { t, lang } = useI18n();
+  const { user } = useAuth();
+  const isAdmin = user?.role === "admin";
   const gpus = usePolling(api.gpus, [lang], 5000);
-  const admin = usePolling(api.admin, [lang], 5000);
+  const admin = usePolling(() => (isAdmin ? api.admin() : Promise.resolve(null)), [lang, isAdmin], 5000);
   const templates = usePolling(api.templates, [lang], 30000);
 
   if (gpus.error && !gpus.data) return <div className="page"><ErrorState message={gpus.error} onRetry={gpus.reload} /></div>;
@@ -46,11 +49,12 @@ export function Resources() {
         ))}
       </section>
 
-      <Panel title={t("resources.accounts")} subtitle={t("resources.agents")} className="table-panel">
-        {accounts.length === 0 ? (
-          <EmptyState>{t("common.empty")}</EmptyState>
-        ) : (
-          <table className="data-table">
+      {isAdmin && (
+        <Panel title={t("resources.accounts")} subtitle={t("resources.agents")} className="table-panel">
+          {accounts.length === 0 ? (
+            <EmptyState>{t("common.empty")}</EmptyState>
+          ) : (
+            <table className="data-table">
             <thead>
               <tr>
                 <th>{t("resources.accounts")}</th>
@@ -74,9 +78,10 @@ export function Resources() {
                 </tr>
               ))}
             </tbody>
-          </table>
-        )}
-      </Panel>
+            </table>
+          )}
+        </Panel>
+      )}
 
       <Panel title={t("resources.templates")}>
         {catalog.length === 0 ? (

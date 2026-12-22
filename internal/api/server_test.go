@@ -47,6 +47,10 @@ var testSpecs = []auth.Spec{
 }
 
 func newServer(t *testing.T) *httptest.Server {
+	return newServerWithOrigin(t, "")
+}
+
+func newServerWithOrigin(t *testing.T, origin string) *httptest.Server {
 	t.Helper()
 	clock := time.Now
 	repo := store.NewMemory()
@@ -94,7 +98,7 @@ func newServer(t *testing.T) *httptest.Server {
 	cli := colabcli.New(colabcli.Config{Binary: "/missing/colab", Gcloud: "/missing/gcloud", Timeout: time.Second})
 	server := httptest.NewServer(api.New(api.Config{
 		Service: svc, Auth: accounts, Colab: colab, CLI: cli, Proxy: proxyPool,
-		Notebooks: books, Shared: sharedFolders, GDrive: gdriveMount,
+		Notebooks: books, Shared: sharedFolders, GDrive: gdriveMount, AllowedOrigin: origin,
 	}).Handler())
 	t.Cleanup(server.Close)
 
@@ -238,8 +242,29 @@ func TestCORSAndPreflight(t *testing.T) {
 	if response.StatusCode != http.StatusNoContent {
 		t.Fatalf("preflight = %d", response.StatusCode)
 	}
-	if response.Header.Get("Access-Control-Allow-Origin") != "*" {
-		t.Fatal("cors header missing")
+	if origin := response.Header.Get("Access-Control-Allow-Origin"); origin != "" {
+		t.Fatalf("default CORS must be same-origin, got %q", origin)
+	}
+	if response.Header.Get("X-Content-Type-Options") != "nosniff" {
+		t.Fatal("security headers missing")
+	}
+}
+
+func TestCORSAllowsConfiguredOrigin(t *testing.T) {
+	origin := "https://console.example"
+	server := newServerWithOrigin(t, origin)
+	request, _ := http.NewRequest(http.MethodGet, server.URL+"/v1/health", nil)
+	request.Header.Set("Origin", origin)
+	response, err := http.DefaultClient.Do(request)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer response.Body.Close()
+	if got := response.Header.Get("Access-Control-Allow-Origin"); got != origin {
+		t.Fatalf("allow origin = %q, want %q", got, origin)
+	}
+	if !strings.Contains(response.Header.Get("Vary"), "Origin") {
+		t.Fatalf("Vary header = %q", response.Header.Get("Vary"))
 	}
 }
 
